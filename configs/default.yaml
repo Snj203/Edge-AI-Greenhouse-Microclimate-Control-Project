@@ -28,7 +28,7 @@ emulator:
     thermal_capacity: 128302         # (fit) J/(m²·K) air + structure + plants
     heat_loss_coeff: 9.2179          # (fit) W/(m²·K) heat loss through the cover
     solar_gain_factor: 0.437676      # (fit) share of outdoor solar radiation that heats the air
-    heater_max_power: 300            # W/m² heater output at 100 %
+    heater_max_power: 500            # W/m² heater output at 100 % (was 300: too small for Kyrgyz winter nights)
     floor_capacity: 2.48108e+06      # (fit) J/(m²·K) floor heat store
     floor_coupling: 8.58865          # (fit) W/(m²·K) air <-> floor
     floor_ground_coupling: 2.63722   # (fit) W/(m²·K) floor <-> deep ground
@@ -97,6 +97,37 @@ weather_profiles:
     cloud_variability: 0.35
     wind_mean: 8.0
     ground_temp: 17.0
+
+# Real historical weather of Kyrgyzstan (Open-Meteo archive, ERA5), profile name "kg:<city>:<yyyy-mm-dd>".
+# Download once with: python scripts/fetch_weather.py  (hourly CSV per city and month, then no network needed)
+kyrgyz_weather:
+  dir: "data/weather/kg"
+  timezone: "Asia/Bishkek"
+  months: [1, 4, 7]          # January, April, July
+  train_year: 2023           # weather for the surrogate's training data
+  eval_year: 2024            # weather for the controller comparison (never seen in training)
+  deep_soil_column: "soil_temp_100_255cm"   # deep ground temperature under the greenhouse (daily mean)
+  cities:                    # coordinates; Open-Meteo corrects temperature for the terrain height
+    bishkek:     {lat: 42.87, lon: 74.59, elevation_m: 800}
+    osh:         {lat: 40.51, lon: 72.80, elevation_m: 1000}
+    naryn:       {lat: 41.43, lon: 75.99, elevation_m: 2040}
+    cholpon_ata: {lat: 42.65, lon: 77.08, elevation_m: 1620}
+  # one representative day per city and month of eval_year (daily mean temperature closest to the month's median),
+  # chosen by scripts/fetch_weather.py. With the old 300 W/m² heater no January day could be held at 22 °C at night;
+  # with 500 W/m² a reference thermostat holds ≥ 21 °C on all 12 days
+  eval_days:
+    - "kg:bishkek:2024-01-01"
+    - "kg:bishkek:2024-04-08"
+    - "kg:bishkek:2024-07-07"
+    - "kg:osh:2024-01-04"
+    - "kg:osh:2024-04-18"
+    - "kg:osh:2024-07-20"
+    - "kg:naryn:2024-01-09"
+    - "kg:naryn:2024-04-27"
+    - "kg:naryn:2024-07-16"
+    - "kg:cholpon_ata:2024-01-03"
+    - "kg:cholpon_ata:2024-04-11"
+    - "kg:cholpon_ata:2024-07-13"
 
 mqtt:
   broker_host: "localhost"
