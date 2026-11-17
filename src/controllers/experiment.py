@@ -38,7 +38,8 @@ def warm_emulator(weather: pd.DataFrame, cfg: dict) -> GreenhouseEmulator:
 
 
 # Days for tuning controllers, never used for evaluation: 3 synthetic profiles × 3 seeds with
-# randomly changed weather. Each day: {"profile", "seed", "cfg" (changed copy), "weather"}
+# randomly changed weather, then the Kyrgyz tuning days of the config (training year, not the evaluation year).
+# Each day: {"profile", "seed", "cfg" (changed copy), "weather"}
 def tuning_weather(cfg: dict) -> list[dict]:
     rng = np.random.default_rng(2024)
     days = []
@@ -47,6 +48,9 @@ def tuning_weather(cfg: dict) -> list[dict]:
             day_cfg = jittered_cfg(cfg, profile, rng)
             weather = build_weather(day_cfg, profile, hours=cfg["experiment"]["hours"], seed=seed)
             days.append({"profile": profile, "seed": seed, "cfg": day_cfg, "weather": weather})
+    for i, profile in enumerate(cfg["experiment"].get("kyrgyz_tuning_days", [])):
+        weather = build_weather(cfg, profile, hours=cfg["experiment"]["hours"])
+        days.append({"profile": "kyrgyz", "seed": i, "cfg": cfg, "weather": weather})
     return days
 
 

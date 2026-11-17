@@ -4,8 +4,8 @@ Tune the PID gains by grid search on separate tuning days.
     python scripts/tune_pid.py                  # search, print, save table and plot (~1.5 min)
     python scripts/tune_pid.py --write-config   # also store the chosen gains in configs/default.yaml
 
-Tuning days: the 3 synthetic weather profiles × 3 seeds with randomly changed weather, warm-started.
-They are not the days the baseline is evaluated on.
+Tuning days: the 3 synthetic weather profiles × 3 seeds with randomly changed weather, plus 3 Kyrgyz days
+of 2023 (winter, spring, summer), warm-started. They are not the days the controllers are evaluated on.
 
     stage 1  heater loop, heater only:       grid over Kp, Ki, Kd
     stage 2  vent loop on top of it:         grid over Kp, Ki (heater gains from stage 1)

@@ -150,7 +150,14 @@ nn:
   model_path: "models/greenhouse_nn_model.pth"
   data:                           # training data: real Texcoco week + emulator days
     episodes_per_profile: 70      # emulator days per synthetic weather profile (weather randomly varied)
-    dataset_episodes_per_day: 10  # emulator days per real-weather day (12–17 Sep), different control each
+    dataset_episodes_per_day: 20  # emulator days per real-weather day below, different control each
+    # Texcoco weather days used for emulator training days. The controller comparison runs on 14, 16 and 17 Sep,
+    # so their weather is never used for training
+    dataset_weather_days: ["2025-09-12", "2025-09-13", "2025-09-15"]
+    kyrgyz_episodes_per_month: 15 # emulator days per city and month of kyrgyz_weather.train_year (random days)
+    # real Texcoco days (indoor measurements): listed days go to val/test, all others to train
+    real_val_days: ["2025-09-16"]
+    real_test_days: ["2025-09-14", "2025-09-17"]
     seed: 42
     output_dir: "data/processed"
 
@@ -160,18 +167,21 @@ experiment:
   spin_up_days: 7           # warm start: before the run a reference thermostat holds the target this many days,
                             # so every controller starts from the same heated greenhouse
   temperature_band: 1.0     # °C comfort band target ± band, for the "hours in band" metrics
+  # tuning days with real Kyrgyz weather (training year 2023, the comparison uses 2024), added to the
+  # 9 synthetic tuning days so that PID gains and γ are also tuned for frost
+  kyrgyz_tuning_days: ["kg:bishkek:2023-01-20", "kg:naryn:2023-04-20", "kg:osh:2023-07-20"]
 
 # PID controller, run every 5 min; time unit of the gains = minutes.
 # (tuned) values are written by: python scripts/tune_pid.py --write-config
 pid:
-  kp: 160.0                 # (tuned) %/°C           heater loop
-  ki: 2.0                   # (tuned) %/(°C·min)
+  kp: 120.0                 # (tuned) %/°C           heater loop
+  ki: 4.0                   # (tuned) %/(°C·min)
   kd: 0.0                   # (tuned) %·min/°C
   anti_windup_limit: 100.0  # % limit of the integral term
   ventilation:              # second loop of the heater + ventilation variant (heat_vent)
     setpoint_offset: 1.0    # °C vents open above target + offset; no venting while the heater is on
-    kp: 30.0                # (tuned) %/°C
-    ki: 0.5                 # (tuned) %/(°C·min)
+    kp: 100.0               # (tuned) %/°C
+    ki: 4.0                 # (tuned) %/(°C·min)
     kd: 0.0                 # (tuned) %·min/°C
 
 # NN-MPC controller: J = Σ α·energy + β·(T − target)² + γ·(change of the actuators)² over the horizon
@@ -179,7 +189,7 @@ mpc:
   horizon_steps: 12         # N = 12 steps = 1 hour
   alpha: 1.0                # weight of energy, per kWh (heater + fans, whole greenhouse)
   beta: 10.0                # weight of the temperature error, per °C² per step
-  move_weight: 100.0        # (tuned) γ, weight of actuator changes (fractions 0–1): scripts/tune_mpc.py --write-config
+  move_weight: 30.0         # (tuned) γ, weight of actuator changes (fractions 0–1): scripts/tune_mpc.py --write-config
   max_iterations: 100       # SLSQP iterations per control step at most
   interlock: true           # same rule as the PID: no ventilation while the heater is on
   bias_gain: 0.3            # model correction: share of the one-step temperature error added to the bias

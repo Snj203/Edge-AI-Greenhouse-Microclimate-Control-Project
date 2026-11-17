@@ -17,7 +17,7 @@ import pandas as pd
 
 from src.emulator.greenhouse_emulator import LUX_PER_PPFD
 from src.emulator.simulation import create_emulator, run
-from src.emulator.weather import SYNTHETIC_PROFILES, build_weather
+from src.emulator.weather import KG_PREFIX, SYNTHETIC_PROFILES, build_weather
 from src.utils.config import load_config
 from src.utils.dataset import greenhouse_data, smooth_outdoor
 
@@ -95,22 +95,41 @@ def _transitions(log: pd.DataFrame) -> pd.DataFrame:
     return df.iloc[:-1].reset_index(drop=True)
 
 
+# Random Kyrgyz weather days of the training year: (profile name, group label) per day
+def kyrgyz_training_days(cfg: dict, per_month: int, rng: np.random.Generator) -> list[tuple[str, str]]:
+    kg = cfg["kyrgyz_weather"]
+    year = kg["train_year"]
+    days = []
+    for city in kg["cities"]:
+        for month in kg["months"]:
+            n_days = pd.Period(year=year, month=month, freq="M").days_in_month
+            picks = rng.choice(np.arange(1, n_days), size=min(per_month, n_days - 1), replace=False)
+            days += [(f"{KG_PREFIX}{city}:{year:04d}-{month:02d}-{d:02d}", f"kg_{city}") for d in sorted(picks)]
+    return days
+
+
 # Simulated days: each with its own weather and control style
 def generate_emulator_data(cfg: dict | None = None, episodes_per_profile: int = 70,
-                           dataset_episodes_per_day: int = 10, seed: int = 42, verbose: bool = True) -> pd.DataFrame:
+                           dataset_episodes_per_day: int = 10, seed: int = 42, verbose: bool = True,
+                           dataset_days: list[str] | None = None, kyrgyz_per_month: int = 0) -> pd.DataFrame:
     cfg = cfg or load_config()
     rng = np.random.default_rng(seed)
-    dataset_days = [f"2025-09-{d}" for d in range(12, 18)]
-    jobs = [(p, None) for p in SYNTHETIC_PROFILES for _ in range(episodes_per_profile)]
-    jobs += [("dataset", day) for day in dataset_days for _ in range(dataset_episodes_per_day)]
+    dataset_days = dataset_days if dataset_days is not None else cfg["nn"]["data"]["dataset_weather_days"]
+    # (weather profile, day of the dataset profile, group label used for the split)
+    jobs = [(p, None, p) for p in SYNTHETIC_PROFILES for _ in range(episodes_per_profile)]
+    jobs += [("dataset", day, "dataset") for day in dataset_days for _ in range(dataset_episodes_per_day)]
+    if kyrgyz_per_month:
+        jobs += [(prof, None, group) for prof, group in kyrgyz_training_days(cfg, kyrgyz_per_month, rng)]
 
     frames = []
-    for i, (profile, day) in enumerate(jobs):
+    for i, (profile, day, group) in enumerate(jobs):
         if profile == "dataset":
             ep_cfg = copy.deepcopy(cfg)
             ep_cfg["weather_profiles"]["dataset"]["day"] = day
-        else:
+        elif profile in SYNTHETIC_PROFILES:
             ep_cfg = jittered_cfg(cfg, profile, rng)
+        else:  # real Kyrgyz weather is used as it is
+            ep_cfg = cfg
         weather = build_weather(ep_cfg, profile, hours=24, seed=int(rng.integers(1_000_000)))
         kind = rng.choice(list(POLICY_MIX), p=list(POLICY_MIX.values()))
         policy = make_policy(kind, rng, len(weather))
@@ -118,7 +137,7 @@ def generate_emulator_data(cfg: dict | None = None, episodes_per_profile: int = 
         tr = _transitions(log)
         tr["episode"] = f"emu{i:04d}"
         tr["source"] = "emulator"
-        tr["profile"] = profile
+        tr["profile"] = group
         tr["policy"] = kind
         frames.append(tr)
         if verbose and (i + 1) % 50 == 0:
@@ -161,11 +180,19 @@ def real_data(cfg: dict | None = None) -> pd.DataFrame:
     return df.iloc[:-1].reset_index(drop=True)
 
 
-# Put every day into train/val/test: emulator days shuffled within each weather profile,
-# real days in time order (first days train, last day test)
-def split_episodes(df: pd.DataFrame, fractions=(0.7, 0.15, 0.15), seed: int = 0) -> pd.Series:
+# Put every day into train/val/test: emulator days shuffled within each weather group.
+# Real days: the listed val/test days, all others train; without lists, in time order (last days val/test)
+def split_episodes(df: pd.DataFrame, fractions=(0.7, 0.15, 0.15), seed: int = 0,
+                   real_val_days=None, real_test_days=None) -> pd.Series:
     rng = np.random.default_rng(seed)
     split = pd.Series("", index=df.index)
+    if real_val_days is not None or real_test_days is not None:
+        def real_label(t):
+            day = t.strftime("%Y-%m-%d")
+            return "test" if day in (real_test_days or []) else "val" if day in (real_val_days or []) else "train"
+        real = df["source"] == "real"
+        split[real] = df.loc[real, "time"].map(real_label)
+        df = df[~real]
     for (source, profile), group in df.groupby(["source", "profile"]):
         episodes = list(dict.fromkeys(group["episode"]))
         if source != "real":
@@ -184,7 +211,9 @@ def build_training_data(cfg: dict | None = None, verbose: bool = True) -> pd.Dat
     cfg = cfg or load_config()
     gen = cfg["nn"]["data"]
     emu = generate_emulator_data(cfg, gen["episodes_per_profile"], gen["dataset_episodes_per_day"],
-                                 gen["seed"], verbose)
+                                 gen["seed"], verbose, dataset_days=gen["dataset_weather_days"],
+                                 kyrgyz_per_month=gen.get("kyrgyz_episodes_per_month", 0))
     df = pd.concat([real_data(cfg), emu], ignore_index=True)
-    df["split"] = split_episodes(df, cfg["nn"]["train_val_test_split"], gen["seed"])
+    df["split"] = split_episodes(df, cfg["nn"]["train_val_test_split"], gen["seed"],
+                                 gen.get("real_val_days"), gen.get("real_test_days"))
     return df[META + STATE_EXT + CONTROLS + WEATHER_EXT + [f"next_{c}" for c in STATE_EXT]]

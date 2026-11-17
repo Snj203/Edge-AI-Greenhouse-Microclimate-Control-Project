@@ -180,6 +180,8 @@ def comparison_table(metrics: dict, n_steps: int) -> pd.DataFrame:
             f"T_{n_steps}step_emu": t["emulator"]["rollout"]["temperature"]["rmse_by_horizon"][-1],
             f"T_{n_steps}step_real": t["real"]["rollout"]["temperature"]["rmse_by_horizon"][-1],
             f"RH_{n_steps}step_emu": t["emulator"]["rollout"]["humidity"]["rmse_by_horizon"][-1],
+            f"T_{n_steps}step_kyrgyz": (t["emulator_kyrgyz"]["rollout"]["temperature"]["rmse_by_horizon"][-1]
+                                        if "emulator_kyrgyz" in t else None),
             f"val_T_{n_steps}step_emu": m["val"]["emulator"]["rollout"]["temperature"]["rmse_by_horizon"][-1],
             "rollout_ms": m["latency"][f"rollout_{n_steps}_steps_ms"],
         })

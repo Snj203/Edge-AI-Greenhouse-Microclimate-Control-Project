@@ -177,6 +177,7 @@ def eval_rollout(model, s: Samples, n_steps: int, mask=None) -> dict:
 
 
 # Errors on validation and test days, separately for emulator and real days
+# (plus the emulator days with real Kyrgyz weather on their own, when there are any)
 def evaluate(model, data: dict, spec: dict, n_steps: int) -> dict:
     out = {}
     for split in ("val", "test"):
@@ -186,6 +187,10 @@ def evaluate(model, data: dict, spec: dict, n_steps: int) -> dict:
             "emulator": {"one_step": eval_one_step(model, s, emu), "rollout": eval_rollout(model, s, n_steps, emu)},
             "real": {"one_step": eval_one_step(model, s, ~emu), "rollout": eval_rollout(model, s, n_steps, ~emu)},
         }
+        kg = emu & s.df["profile"].astype(str).str.startswith("kg_").to_numpy()
+        if kg.any():
+            out[split]["emulator_kyrgyz"] = {"one_step": eval_one_step(model, s, kg),
+                                             "rollout": eval_rollout(model, s, n_steps, kg)}
     return out
 
 

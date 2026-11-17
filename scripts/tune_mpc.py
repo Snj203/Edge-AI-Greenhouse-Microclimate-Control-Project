@@ -1,13 +1,13 @@
 """
 Tune the NN-MPC's move penalty γ on the PID's tuning days.
 
-    python scripts/tune_mpc.py                  # 63 runs in parallel processes (~10 min), table and plot
+    python scripts/tune_mpc.py                  # 7 γ × 12 days in parallel processes (~15 min), table and plot
     python scripts/tune_mpc.py --write-config   # also store the chosen γ in configs/default.yaml
     python scripts/tune_mpc.py --replot         # table, plot and choice again from results/mpc/tuning_runs.csv
 
 α and β stay at the plan's values (1 per kWh, 10 per °C²). The plan's cost has no penalty on actuator
 changes, and without one the MPC switches the heater up and down every step. γ is chosen with the
-rule used for the PID gains, on the same 9 tuning days: the smallest γ for which each actuator moves
+rule used for the PID gains, on the same tuning days (9 synthetic + 3 Kyrgyz): the smallest γ for which each actuator moves
 on average at most 1 % per step.
 
 γ is tuned without the interlock (no venting while heating), as in the original procedure: γ smooths
@@ -41,7 +41,7 @@ from src.utils.metrics import control_metrics
 
 GAMMAS = [0, 1, 3, 10, 30, 100, 300]
 MAX_MOVE = 1.0  # % per step, same limit as for the PID
-N_DAYS = len(SYNTHETIC_PROFILES) * len(TUNING_SEEDS)
+N_DAYS = len(SYNTHETIC_PROFILES) * len(TUNING_SEEDS) + len(load_config()["experiment"].get("kyrgyz_tuning_days", []))
 COLOR, INK_2 = "#2a78d6", "#52514e"
 
 _days = None  # tuning days, built once per worker process
