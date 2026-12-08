@@ -1,8 +1,9 @@
 """
-Build the training data of the surrogate network (real Texcoco week + 270 emulator days)
-and save the train/val/test splits.
+Build the training data of the surrogate network and save the train/val/test splits:
+real Texcoco week + emulator days (3 synthetic profiles × 70, 3 Texcoco weather days × 20,
+4 Kyrgyz cities × 3 months × 15 days of 2023 = 450 days).
 
-    python scripts/prepare_training_data.py     -> data/processed/  (~30 s)
+    python scripts/prepare_training_data.py     -> data/processed/  (~1 min)
 """
 
 import sys

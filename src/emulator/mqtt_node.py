@@ -28,10 +28,12 @@ class EmulatorNode:
     # Settings, the last received command and the MQTT client
     def __init__(self, cfg: dict, emulator: GreenhouseEmulator, weather: pd.DataFrame,
                  interval_sec: float | None = None, lockstep: bool = False, command_timeout: float = 5.0,
-                 verbose: bool = True, forecast_steps: int = 0):
+                 verbose: bool = True, forecast_steps: int = 0, forecast_weather: pd.DataFrame | None = None):
         self.emu = emulator
         self.weather = weather
         self.forecast_steps = forecast_steps
+        # weather the forecast is taken from: may run past the end of the simulated day
+        self.forecast_weather = weather if forecast_weather is None else forecast_weather
         self.interval = cfg["mqtt"]["publish_interval_sec"] if interval_sec is None else interval_sec
         self.lockstep = lockstep
         self.command_timeout = command_timeout
@@ -97,7 +99,7 @@ class EmulatorNode:
                     self._new_command.clear()  # wait for the reply to this step only
                 payload = {"step": k, **obs}
                 if self.forecast_steps:
-                    payload["forecast"] = forecast_at(self.weather, k, self.forecast_steps)
+                    payload["forecast"] = forecast_at(self.forecast_weather, k, self.forecast_steps)
                 self.bridge.publish_sensors(payload, timestamp=self.emu.time.isoformat())
 
                 if self.lockstep:

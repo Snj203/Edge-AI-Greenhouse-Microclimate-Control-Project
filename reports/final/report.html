@@ -1,0 +1,1164 @@
+<!DOCTYPE html><html><head><meta charset='utf-8'><title>Edge-AI Greenhouse - final report</title><style>
+@page { size: A4; margin: 16mm 15mm 16mm 15mm; }
+body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 10pt; line-height: 1.45; color: #191919; }
+h1 { font-size: 21pt; margin: 0 0 4pt 0; }
+h2 { font-size: 14.5pt; margin: 18pt 0 6pt 0; border-bottom: 1px solid #c2c2c2; padding-bottom: 2pt;
+     page-break-after: avoid; }
+h3 { font-size: 11.5pt; margin: 12pt 0 4pt 0; page-break-after: avoid; }
+p, li { margin: 3pt 0; }
+ul, ol { padding-left: 18pt; margin: 3pt 0; }
+table { border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.8pt; page-break-inside: avoid; }
+th, td { border: 1px solid #d0d0d0; padding: 2.5pt 5pt; vertical-align: top; }
+th { background: #f3f6f9; text-align: left; }
+code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 8.6pt; background: #f5f5f5; padding: 0 2pt; }
+pre { background: #f7f7f7; border: 1px solid #e4e4e4; padding: 5pt 7pt; font-size: 8pt; line-height: 1.3;
+      white-space: pre-wrap; page-break-inside: avoid; }
+pre code { background: none; padding: 0; font-size: 8pt; }
+img { display: block; margin: 8pt auto 2pt auto; max-width: 100%; page-break-inside: avoid; }
+p:has(> img) { page-break-inside: avoid; }
+em { color: #444; }
+hr { border: none; border-top: 1px solid #c2c2c2; margin: 8pt 0; }
+a { color: #1b64be; text-decoration: none; }
+</style></head><body><h1>Edge-AI Greenhouse Microclimate Control Using NN-MPC</h1>
+<p><strong>Final report</strong></p>
+<p>Minbaev Sanzhar, COMSE-23<br>
+Source code: <a href="https://github.com/Snj203/Edge-AI-Greenhouse-Microclimate-Control-Project">https://github.com/Snj203/Edge-AI-Greenhouse-Microclimate-Control-Project</a></p>
+<hr />
+<h2>Summary</h2>
+<p>A neural-network model predictive controller (NN-MPC) and a PID controller were compared on a calibrated greenhouse emulator connected over MQTT. The comparison covers 27 days: synthetic weather, real days of a Mexican greenhouse and real 2024 weather of four Kyrgyz cities.</p>
+<ul>
+<li><strong>At a fixed set-point no controller can save energy.</strong> Holding 22 °C, the NN-MPC uses +0.5 % energy; at most 0.1 % could be saved. It holds the climate better: −26 % cold-side error and −24 % heater movement.</li>
+<li><strong>With temperature integration the NN-MPC saves energy.</strong> The goal is a daily mean ≥ 22 °C within 18–27 °C, and the NN-MPC uses its forecast to let the sun heat.<ul>
+<li>Against the best day/night PID it saves 10.1 %: 25 of 26 days, 95 % CI −33…−18 kWh/day.</li>
+<li>Against the 22 °C PID it saves 13.5 %.</li>
+</ul>
+</li>
+<li><strong>The emulator is a sound test bed.</strong><ul>
+<li>Its error is 2.32 °C on held-out days and 2.16 °C on fitted days.</li>
+<li>Its parameters are plausible.</li>
+<li>The saving holds at −13.0…−13.5 % under ±30 % parameter changes.</li>
+</ul>
+</li>
+<li><strong>Real time:</strong> a step takes 20 ms on average (95 ms at most); temperature integration takes 103 ms (372 ms at most). The budget is 500 ms, with 0 MQTT timeouts.</li>
+<li><strong>The plan's ≥ 15 % saving</strong> is reached on some day groups only. Against the 22 °C PID it is −17 % on the standard days and −48 % on the real Texcoco days. On average it is −10 % to −13.5 %.</li>
+</ul>
+<h2>1. Introduction</h2>
+<h3>1.1 Problem description</h3>
+<p>A greenhouse must be heated at night and ventilated by day. Heating is its largest running cost, and the climate decides the crop. The real greenhouse used here (Texcoco, Mexico, one week of September 2025, no climate control) was below 20 °C 55 % of the time and above 24 °C 32 % of the time.</p>
+<p>A PID controller reacts to an error that already exists and cannot see the coming sun. Model predictive control (MPC) plans heating and ventilation over the next hours with a model and applies only the first step. Here the model is a neural network (NN-MPC).</p>
+<p><strong>Research question:</strong> how does NN-MPC compare to PID control in energy efficiency and climate stability?</p>
+<h3>1.2 Objectives</h3>
+<ol>
+<li>Build an emulator calibrated on the real data and validate it.</li>
+<li>Train a network that predicts 5 min ahead with &lt; 0.5 °C error.</li>
+<li>Tune a PID baseline.</li>
+<li>Build an NN-MPC with a step &lt; 500 ms (the edge budget).</li>
+<li>Compare energy and stability. The plan's targets are ≥ 15 % saving and an RMSE ≤ 1 °C.</li>
+<li>Connect the parts over MQTT.</li>
+<li>Evaluate on Kyrgyz weather.</li>
+</ol>
+<h3>1.3 Scope</h3>
+<p><strong>In scope:</strong></p>
+<ul>
+<li>air temperature control with a heater and vents (0–100 % each);</li>
+<li>monitoring of humidity, VPD, light and soil;</li>
+<li>software on a PC.</li>
+</ul>
+<p><strong>Out of scope:</strong></p>
+<ul>
+<li>CO₂, cooling, shading and humidity control;</li>
+<li>real hardware;</li>
+<li>sensor noise and actuator delays.</li>
+</ul>
+<h3>1.4 Since the midterm</h3>
+<p>New since the midterm:</p>
+<ul>
+<li>Kyrgyz weather;</li>
+<li>27 days instead of 4, with paired statistics;</li>
+<li>a warm start per controller;</li>
+<li>band and temperature-integration goals;</li>
+<li>a day/night PID;</li>
+<li>a network retrained on heated greenhouses;</li>
+<li>emulator validation.</li>
+</ul>
+<p>The heater was raised from 300 to 500 W/m² (2.3) and everything was re-tuned, so the midterm's numbers are superseded.</p>
+<h2>2. Methodology</h2>
+<h3>2.1 System model</h3>
+<pre><code>Texcoco dataset → calibration → emulator ⇄ Mosquitto broker (MQTT) ⇄ controller (PID or NN-MPC)
+emulator days → training data → surrogate network → inside the NN-MPC
+</code></pre>
+<p><strong>Messages:</strong></p>
+<ul>
+<li>Every 5 simulated minutes the emulator publishes the sensors on <code>greenhouse/sensors/data</code>. For the NN-MPC the message also carries the forecast for the horizon.</li>
+<li>The controller answers on <code>greenhouse/actuators/control</code>.</li>
+<li><code>greenhouse/emulator/status</code> announces the start and end of a run.</li>
+</ul>
+<p><strong>Modes:</strong> in lockstep mode the emulator waits for every reply, so the result does not depend on the controller's speed. A real-time mode is used for demos.</p>
+<h3>2.2 Data handling</h3>
+<p><strong>Texcoco dataset</strong> [1]: 1926 records of 33 signals at a 5-min step, with hourly outdoor weather. Over the clean week:</p>
+<table>
+<thead>
+<tr>
+<th>Signal</th>
+<th>Range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Indoor air</td>
+<td>13.6–40.4 °C</td>
+</tr>
+<tr>
+<td>Humidity</td>
+<td>32–93 %</td>
+</tr>
+<tr>
+<td>Soil temperature</td>
+<td>15.8–21.9 °C</td>
+</tr>
+<tr>
+<td>PPFD</td>
+<td>0–342 µmol/m²/s</td>
+</tr>
+</tbody>
+</table>
+<p>At night the house was on average 4.0 °C warmer than outside.</p>
+<table>
+<thead>
+<tr>
+<th>Finding</th>
+<th>Processing</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>137 records before the sensors were in place (flat 32 °C, no light in sun)</td>
+<td>removed → 1789 records, 6 days</td>
+</tr>
+<tr>
+<td>Soil-moisture faults (&lt; 10 %) and spikes (≥ 99 %) after irrigation</td>
+<td>flagged invalid</td>
+</tr>
+<tr>
+<td>9 irrigations (rise &gt; 15 %), always 09:00–16:00</td>
+<td>reproduced by the emulator</td>
+</tr>
+<tr>
+<td>VPD = Tetens [14] of T and RH; lux = 54.05 × PPFD</td>
+<td>derived signals</td>
+</tr>
+<tr>
+<td>Hourly weather</td>
+<td>interpolated to 5 min; radiation shifted −30 min</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Kyrgyz weather</strong> comes from the Open-Meteo archive [2], which is based on ERA5 [15]. It covers Bishkek, Osh, Naryn (2040 m) and Cholpon-Ata, in January, April and July. 2023 is used for training and tuning, 2024 for evaluation.</p>
+<p>The variables are air temperature, humidity, radiation, wind and deep-soil temperature; the emulator's ground temperature is the daily mean at 100–255 cm.</p>
+<p>The evaluation day of each city and month is the one whose mean is closest to the month's median: 12 days. Their outdoor means run from −4.2 °C (Naryn, 9 Jan, minimum −10.3 °C) to 25.4 °C (Osh, 20 Jul).</p>
+<h3>2.3 Greenhouse emulator</h3>
+<p>A lumped energy and water balance per m². It has five states: air T, vapour C, floor heat store T_f (not measured), soil T_s and soil moisture SM. It is integrated with Runge–Kutta 4 in 60 s sub-steps and counts energy for 100 m².</p>
+<pre><code>air      Cap·dT/dt     = η·I + P·u_h − (U + ρc·g)·(T − T_out) − h_f·(T − T_f) − λ·E
+floor    Cap_f·dT_f/dt = h_f·(T − T_f) + h_fg·(T_ground − T_f)
+soil     Cap_s·dT_s/dt = h_s·(T − T_s) + h_sg·(T_ground − T_s)
+vapour   H·dC/dt       = E − g·(C − C_out)                (condensation above 100 % RH)
+water    dSM/dt        = −drainage − uptake               (+ automatic irrigation)
+g = H·ACH/3600,  ACH = leak + wind·w + stack·√(T − T_out) + vent_max·u_v,  E = (a_rad·I + a_vpd·VPD)·f(SM)
+</code></pre>
+<p><strong>Calibration</strong> uses the real weather with the heater and vents off. Bounded least squares (SciPy [8]) fits 15 thermal and humidity parameters, then 4 soil-water parameters.</p>
+<p><strong>Actuators are assumed,</strong> because the house was never heated: 30 air changes/h, fans 10 W/m², heater 500 W/m². The fitted cover needs (9.22 + 0.46) W/(m²·K) × (22 + 26.6) K ≈ 470 W/m² at the coldest training hour (Bishkek, January 2023).</p>
+<p>The midterm's 300 W/m² could not hold 22 °C on any Kyrgyz January night. On Naryn, 9 Jan, both controllers would run it at 100 % for 18.5 h, and the air would fall to 13.6 °C (<code>scripts/winter_capacity.py</code>).</p>
+<p><strong>Validation:</strong></p>
+<ul>
+<li>leave-one-day-out cross-validation;</li>
+<li>plausibility against references [16]–[18];</li>
+<li>±30 % changes of heater power, ventilation, floor capacity and cover loss in the emulator only. This also tests model mismatch.</li>
+</ul>
+<p><strong>Weather profiles:</strong> real Texcoco and Kyrgyz days, and three synthetic profiles (summer, winter, spring) with a seed.</p>
+<h3>2.4 Surrogate neural network</h3>
+<p><strong>Model:</strong></p>
+<ul>
+<li>An MLP 12 → 64 → 32 → 6 with ReLU and 3110 parameters.</li>
+<li><strong>Inputs:</strong> 6 states, 2 actuators and 4 weather values.</li>
+<li><strong>Output:</strong> the standardised change of the state 5 min ahead, kept within physical limits.</li>
+<li>Over a horizon the network is chained.</li>
+</ul>
+<p><strong>Data:</strong> 450 emulator days plus the real days. The real data never show a heater.</p>
+<ul>
+<li><strong>Emulator days:</strong> 210 synthetic, 60 with Texcoco weather and 180 Kyrgyz 2023 days.</li>
+<li><strong>Control:</strong> random levels, a noisy thermostat, blocks, and off.</li>
+<li><strong>Warm start:</strong> 70 % of the days start from a house heated for 5 days at 18–24 °C. The floor store is not a network input.</li>
+</ul>
+<p><strong>Split:</strong></p>
+<ul>
+<li>emulator days: 313 / 67 / 70 whole days for training, validation and test;</li>
+<li>real days: validation 16 Sep, test 14 and 17 Sep;</li>
+<li>evaluation-day weather is never used in training.</li>
+</ul>
+<p><strong>Training:</strong> MSE, Adam [10] (lr 0.001, batch 64), early stopping, PyTorch [9]. The 12 inputs beat the plan's 9.</p>
+<h3>2.5 PID controller</h3>
+<pre><code>e = T_set − T,   u = Kp·e + Ki·Σe·Δt + Kd·Δe/Δt,   0–100 %, every 5 min
+</code></pre>
+<p><strong>Mechanics:</strong></p>
+<ul>
+<li><strong>Anti-windup:</strong> the integral is limited to ±100 % and frozen while the output is saturated.</li>
+<li><strong>Vents:</strong> a second loop opens the vents above the vent set-point.</li>
+<li><strong>Interlock:</strong> the vents stay closed while the heater is on.</li>
+</ul>
+<p><strong>Variants:</strong></p>
+<ul>
+<li>22 °C with vents above 23 °C;</li>
+<li>a band: heat to 21 (21.5) °C, vents above 23 °C;</li>
+<li>a day/night schedule for TI: S_night, or S_day when the sun is above 20 W/m²; vents above 26.5 °C.</li>
+</ul>
+<p><strong>Tuning:</strong> grid search on 12 tuning days that are not evaluation days.</p>
+<ul>
+<li><strong>Gains:</strong> the lowest RMSE with actuator movement ≤ 1 %/step.</li>
+<li><strong>Schedule:</strong> the least energy with a daily mean ≥ 22 °C and a minimum ≥ 18 °C on every tuning day.</li>
+</ul>
+<h3>2.6 NN-MPC controller</h3>
+<p>Every 5 min the controller minimises over an N-step plan; only the first step is applied (receding horizon [3]):</p>
+<pre><code>J = Σ_k [ α·E(u_k) + β·D(T_k) ] + γ·Σ_blocks |u_b − u_{b−1}|²   (+ TI term)
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Objective</th>
+<th>D(T)</th>
+<th>Horizon</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>track</code></td>
+<td>(T − 22)²</td>
+<td>1 h, 12 steps</td>
+<td>hold 22 °C</td>
+</tr>
+<tr>
+<td><code>band</code></td>
+<td>(outside 21–23 °C)²</td>
+<td>1 h</td>
+<td>comfort band</td>
+</tr>
+<tr>
+<td><code>ti</code></td>
+<td>(outside 18–27 °C)², β = 100</td>
+<td>6 h, 12 blocks of 30 min</td>
+<td>daily mean ≥ 22 °C</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Temperature integration (TI)</strong> [19]: plants respond to the daily mean. The TI term is λ·max(0, 22 − T̄_day)² with λ = 2000.<ul>
+<li>T̄_day averages the temperatures measured since midnight and those predicted for the rest of today. Anything beyond the horizon counts as 22 °C.</li>
+<li>The PID schedule meets the same requirement.</li>
+</ul>
+</li>
+<li><strong>Weights:</strong> α = 1/kWh and β = 10/°C², as in the plan. γ is tuned by the PID's 1 % rule. 30-min blocks keep TI at 24 variables, as for the 1-h plan.</li>
+<li><strong>Optimiser:</strong> SLSQP [7], [8], bounds 0–100 %. The exact gradient comes from the network rebuilt in CasADi [6].</li>
+<li><strong>Forecast:</strong> ideal; the future weather travels in the message.</li>
+<li><strong>Offset-free correction</strong> [5]: 30 % of each one-step prediction error is added to a bias (≤ ±0.5 °C per step). The bias is added to the prediction.</li>
+<li><strong>Interlock:</strong> as in the PID.</li>
+</ul>
+<h3>2.7 Experiment design and metrics</h3>
+<ul>
+<li><strong>27 days:</strong><ul>
+<li>standard (4): Texcoco 14 Sep and 3 synthetic profiles with seed 0, the midterm days;</li>
+<li>synthetic (9);</li>
+<li>Texcoco (2): 16 and 17 Sep;</li>
+<li>Kyrgyz (12).</li>
+</ul>
+</li>
+<li><strong>Warm start:</strong> before each run, 7 days of the same weather with a thermostat at the controller's own set-point. Otherwise one controller would get the floor's stored heat for free. TI controllers start at 22 °C.</li>
+<li><strong>Pairs with the same goal:</strong><ul>
+<li>hold 22 °C: <code>pid_heat_vent</code> / <code>nn_mpc</code>;</li>
+<li>band 21–23 °C: <code>pid_band</code> / <code>nn_mpc_band</code>;</li>
+<li>band 21.5–23 °C;</li>
+<li>TI: <code>pid_ti</code> / <code>nn_mpc_ti</code>.</li>
+</ul>
+</li>
+<li><strong>For reference only:</strong> PID at 22 °C against NN-MPC in the band (unequal comfort), and TI against the 22 °C PID.</li>
+<li><strong>Metrics:</strong><ul>
+<li>energy;</li>
+<li>RMSE from 22 °C, split into the cold and warm side;</li>
+<li>hours in 21–23 °C;</li>
+<li>degree-hours;</li>
+<li>actuator movement Σ|Δu|;</li>
+<li>TI shortfall and limits;</li>
+<li>heater saturation;</li>
+<li>compute time.</li>
+</ul>
+</li>
+<li><strong>Statistics:</strong> totals, a bootstrap 95 % CI of the mean daily difference (5000 resamples) [20] and days won. A day with a heater at ≥ 99 % for over 1 h is left out of energy totals, because it shows the heater's limit, not the controller's.</li>
+<li><strong>Real time:</strong> the 4 standard days of the six main controllers ran over MQTT, one at a time, on an idle PC. All other runs were parallel direct calls.</li>
+</ul>
+<h2>3. Implementation / Simulation</h2>
+<h3>3.1 Environment</h3>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python 3.14 (venv)</td>
+<td>everything</td>
+</tr>
+<tr>
+<td>NumPy, pandas, SciPy [8]</td>
+<td>data and SLSQP</td>
+</tr>
+<tr>
+<td>PyTorch [9]</td>
+<td>the network</td>
+</tr>
+<tr>
+<td>CasADi [6]</td>
+<td>gradients</td>
+</tr>
+<tr>
+<td>Mosquitto [11], paho-mqtt</td>
+<td>MQTT</td>
+</tr>
+<tr>
+<td>Open-Meteo [2]</td>
+<td>weather</td>
+</tr>
+<tr>
+<td>Matplotlib</td>
+<td>figures</td>
+</tr>
+<tr>
+<td>pytest</td>
+<td>tests</td>
+</tr>
+</tbody>
+</table>
+<h3>3.2 Project structure</h3>
+<pre><code>configs/default.yaml        settings, fitted parameters, tuned gains, evaluation days
+dataset/, data/weather/kg/  Texcoco CSV; Open-Meteo files of 4 Kyrgyz cities
+src/emulator/  src/models/  emulator and weather profiles; training data, network, CasADi version
+src/controllers/            PID, NN-MPC, MQTT node, experiment runner      src/utils/  config, metrics, MQTT
+scripts/  tests/            one script per task; 61 tests       models/, results/  networks, tables
+</code></pre>
+<h3>3.3 Stages</h3>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Implemented</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Data, emulator</td>
+<td>data analysis, emulator, calibration, weather profiles, MQTT node</td>
+</tr>
+<tr>
+<td>2. Network</td>
+<td>training data, two variants, training, actuator check</td>
+</tr>
+<tr>
+<td>3. PID, setup</td>
+<td>PID variants, grid tuning, warm start, MQTT and offline runs, metrics</td>
+</tr>
+<tr>
+<td>4. NN-MPC</td>
+<td>CasADi network, γ tuning, MQTT runs, compute time</td>
+</tr>
+<tr>
+<td>5. Real weather</td>
+<td>Open-Meteo download, Kyrgyz profiles, retraining</td>
+</tr>
+<tr>
+<td>6. Comparison</td>
+<td>27 days, band and TI goals, PID schedule, statistics, horizon study</td>
+</tr>
+<tr>
+<td>7. Validation</td>
+<td>cross-validation, ±30 % sensitivity, closed-loop rollouts</td>
+</tr>
+<tr>
+<td>8. Results</td>
+<td>tables, report, presentations</td>
+</tr>
+</tbody>
+</table>
+<h3>3.4 Code snippets</h3>
+<p><strong>NN-MPC cost in CasADi with control blocks and the TI term</strong> (<code>src/controllers/controller_nn_mpc.py</code>):</p>
+<pre><code class="language-python">s, J, last, t_sum = s0, 0, u_prev, 0
+for k in range(N):
+    b = k // self.block                       # the actuator level of block b is held for `block` steps
+    uk = x[2 * b:2 * b + 2]
+    s = self._step(ca.vertcat(s, uk * self.u_max, w[k * n_w:(k + 1) * n_w]))   # one network step
+    if k &lt; self.bias_steps:
+        s = ca.vertcat(s[0] + d, s[1:])       # offset-free correction of the temperature
+    if k % self.block == 0:                   # a new actuator level starts here
+        J += self.gamma * ca.sumsqr(uk - last) * (first if k == 0 else 1)
+        last = uk
+    J += self.alpha * ca.dot(uk, self.kwh) + self.beta * self._deviation(s[0])
+    t_sum += mask[k] * s[0]                   # predicted temperatures that are still today
+if self.objective == &quot;ti&quot;:
+    mean = (past_sum + t_sum) / n_req         # today's mean: measured since midnight + predicted
+    J += self.ti_weight * ca.fmax(self.ti_mean - mean, 0) ** 2
+return ca.Function(&quot;mpc_cost&quot;, [x, s0, w, d, u_prev, first, past_sum, mask, n_req], [J, ca.gradient(J, x)])
+</code></pre>
+<p><strong>One NN-MPC step</strong> (same file):</p>
+<pre><code class="language-python">res = minimize(self.cost, self.plan, args=(s0, w.ravel(), self.bias, self._last_u, past_sum, mask, n_req),
+               jac=True, method=&quot;SLSQP&quot;, bounds=[(0.0, 1.0)] * (2 * self.n_blocks),
+               options={&quot;maxiter&quot;: self.max_iterations})
+plan = np.clip(res.x, 0.0, 1.0).reshape(self.n_blocks, 2)
+if self.interlock:  # no ventilation while the heater is on
+    plan[plan[:, 0] &gt; INTERLOCK_LEVEL, 1] = 0.0
+heater, vent = plan[0] * self.u_max
+</code></pre>
+<p><strong>PID with a day/night schedule and the interlock</strong> (<code>src/controllers/controller_pid.py</code>):</p>
+<pre><code class="language-python">def compute(self, obs):
+    t = obs[&quot;temperature&quot;]
+    if self.schedule:
+        night, day, threshold = self.schedule
+        self.heater.setpoint = day if obs.get(&quot;solar_radiation&quot;, 0.0) &gt; threshold else night
+    heater = self.heater.update(t)
+    if self.vent is None:
+        return heater, 0.0
+    if heater &gt; 0.0:
+        self.vent.reset()  # no venting while heating; the vent loop starts afresh next time
+        return heater, 0.0
+    return heater, self.vent.update(t)
+</code></pre>
+<p><strong>Real-time loop: the controller answers each sensor message</strong> (<code>src/controllers/mqtt_node.py</code>):</p>
+<pre><code class="language-python">def _on_sensors(self, obs):
+    heater, vent = self.controller(obs)
+    self.bridge.publish_actuators({&quot;heater_power&quot;: heater, &quot;ventilation_rate&quot;: vent, &quot;step&quot;: obs.get(&quot;step&quot;)})
+</code></pre>
+<p><strong>Bootstrap CI of the mean daily difference</strong> (<code>scripts/run_comparison.py</code>):</p>
+<pre><code class="language-python">def bootstrap_ci(x, n=5000, seed=0):
+    rng = np.random.default_rng(seed)
+    means = rng.choice(x, size=(n, len(x)), replace=True).mean(axis=1)
+    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+</code></pre>
+<h3>3.5 How to run</h3>
+<pre><code class="language-powershell">pip install -r requirements.txt; python scripts/check_env.py; python -m pytest tests   # 61 tests
+python scripts/calibrate_emulator.py --cv     # then prepare_training_data.py, train_surrogate.py
+python scripts/tune_pid.py                    # then tune_pid_ti.py, tune_mpc.py
+python scripts/run_comparison.py              # 27 days x all controllers, MQTT, statistics (~20 min)
+python scripts/sensitivity.py                 # +-30 % emulator parameters (~8 min); winter_capacity.py (~1 min)
+python scripts/run_controller.py --controller nn_mpc                # live demo, terminal 1
+python scripts/run_emulator.py --warm --forecast 12 --interval 0.2  # terminal 2
+</code></pre>
+<h3>3.6 Verification</h3>
+<p><strong>61 automated tests</strong> check:</p>
+<ul>
+<li>data flags;</li>
+<li>emulator physics and energy accounting;</li>
+<li>Open-Meteo parsing;</li>
+<li>the network (shapes, gradients, limits);</li>
+<li>the PID (anti-windup, schedule);</li>
+<li>metrics on a hand-made log;</li>
+<li>CasADi equal to PyTorch;</li>
+<li>every NN-MPC gradient equal to finite differences;</li>
+<li>TI across midnight;</li>
+<li>the warm start;</li>
+<li>evaluation days never being tuning days.</li>
+</ul>
+<p><strong>MQTT equals direct calls:</strong> a lockstep MQTT run gives exactly the same commands as a direct run.</p>
+<p><strong>MQTT runs:</strong> all 24 received 288 of 288 commands.</p>
+<h2>4. Results and Discussion</h2>
+<h3>4.1 Is the emulator valid?</h3>
+<p><strong>Calibration on the week</strong> (1789 points):</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>RMSE</th>
+<th>R²</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Air temperature</td>
+<td>2.14 °C</td>
+<td>0.90</td>
+</tr>
+<tr>
+<td>Humidity</td>
+<td>4.97 %RH</td>
+<td>0.90</td>
+</tr>
+<tr>
+<td>VPD</td>
+<td>0.42 kPa</td>
+<td>0.84</td>
+</tr>
+<tr>
+<td>Soil temperature</td>
+<td>0.36 °C</td>
+<td>0.94</td>
+</tr>
+<tr>
+<td>Soil moisture</td>
+<td>2.74 %</td>
+<td>0.70</td>
+</tr>
+<tr>
+<td>PPFD</td>
+<td>46 µmol/m²/s</td>
+<td>0.67</td>
+</tr>
+</tbody>
+</table>
+<p><img src="report_figures/fig03_calibration.png" width="66%" alt="Calibration of the emulator on the measured week"></p>
+<p><em>Figure 1. Measured (grey) and emulated (red) climate over the real week, heater and vents off; outdoor air
+dashed.</em></p>
+<p><strong>Cross-validation:</strong></p>
+<ul>
+<li>The per-day RMSE is 1.8–2.5 °C when a day is in the fit and 2.0–2.6 °C when it is left out; on average 2.16 against 2.32 °C. The fit does not over-fit.</li>
+<li>The parameters move ≤ ±20 % between folds, except the leakage (0.91–1.39×) and the unmeasured floor capacity (0.41–1.21×).</li>
+<li>The ≈ 2 °C error comes from sunny-afternoon peaks that a one-zone model with hourly weather cannot follow. It is the same for both controllers.</li>
+</ul>
+<p><strong>Plausibility:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+<th>Reference</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cover loss (fit)</td>
+<td>9.22 W/(m²·K) of floor</td>
+<td>single film 7.4–9.3 per floor m² [16], [17]</td>
+<td>plausible</td>
+</tr>
+<tr>
+<td>Leakage (fit)</td>
+<td>0.46 1/h</td>
+<td>0.5–4 1/h [21]</td>
+<td>plausible</td>
+</tr>
+<tr>
+<td>Air-node capacity (fit)</td>
+<td>128 kJ/(m²·K)</td>
+<td>air alone 3.6</td>
+<td>includes plants and structure</td>
+</tr>
+<tr>
+<td>Floor store (fit)</td>
+<td>2.48 MJ/(m²·K)</td>
+<td>≈ 1 m of moist soil</td>
+<td>high → sensitivity</td>
+</tr>
+<tr>
+<td>Solar gain (fit)</td>
+<td>44 %</td>
+<td>transmission 60–80 %</td>
+<td>plausible</td>
+</tr>
+<tr>
+<td>Ventilation (assumed)</td>
+<td>30 air changes/h</td>
+<td>design ≈ 60/h [18]</td>
+<td>conservative</td>
+</tr>
+<tr>
+<td>Heater (assumed)</td>
+<td>500 W/m²</td>
+<td>U·ΔT ≈ 470 at −26.6 °C</td>
+<td>consistent</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Sensitivity</strong> (±30 % in the emulator only; 4 days):</p>
+<table>
+<thead>
+<tr>
+<th>Emulator change</th>
+<th>Hold 22 °C: NN-MPC vs PID</th>
+<th>TI: NN-MPC vs PID schedule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nominal</td>
+<td>+0.39 %</td>
+<td>−13.2 %</td>
+</tr>
+<tr>
+<td>heater ×0.7 / ×1.3</td>
+<td>+0.38 / +0.42 %</td>
+<td>−13.3 %* / −13.0 %</td>
+</tr>
+<tr>
+<td>ventilation ×0.7 / ×1.3</td>
+<td>+0.37 / +0.46 %</td>
+<td>−13.2 / −13.5 %</td>
+</tr>
+<tr>
+<td>floor capacity ×0.7 / ×1.3</td>
+<td>+0.38 / +0.39 %</td>
+<td>−13.2 / −13.4 %</td>
+</tr>
+<tr>
+<td>cover loss ×0.7 / ×1.3</td>
+<td>+0.57 / +0.24 %</td>
+<td>−13.1 / −13.2 %</td>
+</tr>
+</tbody>
+</table>
+<p>* The weaker heater saturates the PID schedule's morning jump for 1.1–1.25 h on 2 days; with the saturation rule the saving is −26 %.</p>
+<p>Neither conclusion changes sign. With a 30 % model mismatch the NN-MPC keeps the daily mean within 0.02 °C of 22 °C. The cover loss changes the absolute energy by ±21 %, but not the comparison.</p>
+<h3>4.2 Surrogate network</h3>
+<table>
+<thead>
+<tr>
+<th>Temperature RMSE</th>
+<th>5 min</th>
+<th>1 h (chained)</th>
+<th>"No change", 1 h</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Emulator test days</td>
+<td>0.049 °C</td>
+<td>0.51 °C</td>
+<td>2.19 °C</td>
+</tr>
+<tr>
+<td>Kyrgyz emulator days</td>
+<td></td>
+<td>0.60 °C</td>
+<td></td>
+</tr>
+<tr>
+<td>Real days (14, 17 Sep)</td>
+<td>0.42 °C</td>
+<td>2.13 °C</td>
+<td>3.05 °C</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The 5-min error meets the target:</strong> 0.049 °C against &lt; 0.5 °C.</li>
+<li><strong>The 1-h error is higher than at the midterm</strong> (0.27 °C), because the test set now includes heated houses and Kyrgyz winters.</li>
+<li><strong>12 inputs beat 9:</strong> 0.51 against 0.57 °C.</li>
+<li><strong>Actuator check:</strong> with each of 4 actions held for 1 h in 4 situations, the network moves the temperature the same way as the emulator in all 12 cases with an actuator on. The largest error is 0.70 °C.</li>
+<li><strong>Speed:</strong> a 1-h rollout takes ≈ 2 ms.</li>
+</ul>
+<p><strong>Closed loop</strong> (324 starts from the PID runs, with the applied actions):</p>
+<table>
+<thead>
+<tr>
+<th>RMSE at the horizon's end</th>
+<th>1 h</th>
+<th>3 h</th>
+<th>6 h</th>
+<th>12 h</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cold-start training (earlier)</td>
+<td>0.97 °C</td>
+<td>1.48 °C</td>
+<td>1.41 °C</td>
+<td>1.60 °C</td>
+</tr>
+<tr>
+<td><strong>Warm-start training (current)</strong></td>
+<td><strong>0.42 °C</strong></td>
+<td><strong>0.73 °C</strong></td>
+<td><strong>0.96 °C</strong></td>
+<td>2.25 °C</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The first network missed the hidden warm floor.</strong> It under-predicted the heated house: the bias was −0.84 °C at 1 h.</li>
+<li><strong>Retraining halves the error up to 6 h,</strong> and the bias falls to −0.24 °C.</li>
+<li><strong>Beyond 6 h the error grows fast,</strong> so a 12-h TI horizon was rejected.</li>
+</ul>
+<h3>4.3 Controller tuning</h3>
+<p><strong>PID</strong> (heater Kp 120 %/°C, Ki 4 %/(°C·min), Kd 0; vents Kp 100, Ki 4):</p>
+<ul>
+<li><strong>Grid:</strong> 96 heater combinations (Kp 10–400, Ki 0.1–4, Kd 0 or 100) and 16 for the vents.</li>
+<li><strong>The optimum is flat:</strong> 20 of 54 admissible combinations are within 0.05 °C of the best.</li>
+<li><strong>Kd does not help:</strong> its best result is 0.003 °C worse, so the controller is a PI.</li>
+<li><strong>The plan's gains (2 / 0.1 / 0.5) are too weak:</strong> 1 °C of error asks for 2 % heat, while a winter night needs 50–80 %, so the air fell below 17.5 °C. The tuned loop holds 22 °C with 0.06 °C RMSE.</li>
+</ul>
+<p><strong>γ of the NN-MPC:</strong></p>
+<table>
+<thead>
+<tr>
+<th>γ</th>
+<th>0</th>
+<th>1</th>
+<th>3</th>
+<th>10</th>
+<th><strong>30</strong></th>
+<th>100</th>
+<th>300</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Busier actuator, %/step</td>
+<td>2.85</td>
+<td>1.67</td>
+<td>1.35</td>
+<td>1.20</td>
+<td><strong>0.85</strong></td>
+<td>0.75</td>
+<td>0.70</td>
+</tr>
+<tr>
+<td>Energy, kWh/day</td>
+<td>308.5</td>
+<td>308.7</td>
+<td>310.2</td>
+<td>310.6</td>
+<td><strong>311.0</strong></td>
+<td>313.0</td>
+<td>316.2</td>
+</tr>
+</tbody>
+</table>
+<p>γ = 30 is the smallest value within the 1 % rule; smoothing costs 0.8 % energy.</p>
+<p><strong>PID schedule for TI:</strong> of 72 grid points, 20.5 °C at night and 24.5 °C by day is the cheapest valid one, at 298.1 kWh/day against 302.7 for a constant 22 °C (−1.5 %).</p>
+<h3>4.4 Holding a fixed set-point: no energy to save</h3>
+<p><img src="report_figures/fig09_energy_overview.png" width="78%" alt="Total energy of each pair of controllers"></p>
+<p><em>Figure 2. Total energy of each pair with the same goal over the same 26 days (the heater-saturated day left
+out). Only temperature integration separates the controllers.</em></p>
+<table>
+<thead>
+<tr>
+<th>27 days</th>
+<th>PID 22 °C</th>
+<th>NN-MPC 22 °C</th>
+<th>Difference</th>
+<th>95 % CI per day</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Energy</td>
+<td>7725 kWh</td>
+<td>7761 kWh</td>
+<td><strong>+0.47 %</strong> (lower on 6 of 27)</td>
+<td>+0.9 … +1.9 kWh</td>
+</tr>
+<tr>
+<td>Cold-side RMSE</td>
+<td>0.040 °C</td>
+<td>0.029 °C</td>
+<td><strong>−26 %</strong></td>
+<td>−0.011 … −0.002 °C</td>
+</tr>
+<tr>
+<td>Degree-hours above 22 °C</td>
+<td>1060</td>
+<td>1001</td>
+<td>−5.6 %</td>
+<td>−2.9 … −1.5</td>
+</tr>
+<tr>
+<td>Hours in 21–23 °C (of 648)</td>
+<td>470.0</td>
+<td>493.9</td>
+<td><strong>+5.1 %</strong></td>
+<td>+0.6 … +1.2 h</td>
+</tr>
+<tr>
+<td>Heater / vent movement</td>
+<td>4372 / 3720 %</td>
+<td>3337 / 5937 %</td>
+<td><strong>−24 %</strong> / +60 %</td>
+<td></td>
+</tr>
+<tr>
+<td>Total RMSE from 22 °C</td>
+<td>3.73 °C</td>
+<td>3.71 °C</td>
+<td>−0.4 %</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Other bands:</strong></p>
+<ul>
+<li>21–23 °C: +0.49 % energy, −29 % degree-hours below 21 °C, −23 % heater movement;</li>
+<li>21.5–23 °C: +0.37 %.</li>
+</ul>
+<p><strong>Spread:</strong></p>
+<ul>
+<li>Per day, the difference runs from −0.04 % (winter) to +8 % (synthetic summer) (Figure 3, left).</li>
+<li>On one winter day the PID uses 503.7 kWh and the NN-MPC 503.4 kWh.</li>
+</ul>
+<p><strong>Why there is nothing to save:</strong></p>
+<ul>
+<li>At 22 °C the heater replaces UA·(22 − T_out) minus the sun, whatever the controller.</li>
+<li>The PID is below 22 °C by only 7.5 °C·h over 27 days. At UA ≈ 0.97 kW/K that is ≈ 7 kWh: 0.1 %, the most any controller could save.</li>
+<li>The NN-MPC holds tighter and vents earlier, because it sees the sun coming. Its extra ≈ 36 kWh are ≈ 19 kWh of heat and ≈ 16 kWh of fans; in summer it uses 6–8 % more, mostly fans.</li>
+</ul>
+<p><strong>Energy against comfort</strong> (27 days; degree-hours below 22 °C in brackets):</p>
+<table>
+<thead>
+<tr>
+<th>Set-point</th>
+<th>22 °C</th>
+<th>21.5 °C</th>
+<th>21 °C</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PID</td>
+<td>7725 kWh (7.5)</td>
+<td>7330 kWh (207)</td>
+<td>6950 kWh (406)</td>
+</tr>
+<tr>
+<td>NN-MPC tracking</td>
+<td>7761 kWh (6.7)</td>
+<td>7392 kWh (236)</td>
+<td>7031 kWh (465)</td>
+</tr>
+<tr>
+<td>NN-MPC band to 23 °C</td>
+<td></td>
+<td>7357 kWh (208)</td>
+<td>6984 kWh (413)</td>
+</tr>
+</tbody>
+</table>
+<p>Each 0.5 °C lower set-point saves ≈ 5 %, and at equal comfort the PID is at or below the NN-MPC.</p>
+<p><strong>The plan-style pair is unequal.</strong> The NN-MPC in the band against the PID at 22 °C gives −9.6 %. But its mean is 22.9 °C instead of 23.6 °C, with 413 instead of 7.5 °C·h below 22 °C. It is shown for reference only.</p>
+<h3>4.5 Temperature integration: the NN-MPC saves 10–13.5 %</h3>
+<p>Both TI controllers must keep the daily mean ≥ 22 °C within 18–27 °C. Naryn, 9 Jan, is left out of the energy totals, because both TI controllers had the heater saturated for 1.5 and 4 h.</p>
+<table>
+<thead>
+<tr>
+<th>26 days (27 for comfort)</th>
+<th>PID schedule</th>
+<th><strong>NN-MPC TI</strong></th>
+<th>PID 22 °C</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Energy</td>
+<td>6627 kWh</td>
+<td><strong>5959 kWh</strong></td>
+<td>6892 kWh</td>
+</tr>
+<tr>
+<td>NN-MPC TI against it</td>
+<td><strong>−10.1 %</strong>, 25 of 26, CI −33.2 … −18.4 kWh/day</td>
+<td></td>
+<td><strong>−13.5 %</strong>, 26 of 26, CI −46.7 … −25.1</td>
+</tr>
+<tr>
+<td>Largest daily-mean shortfall</td>
+<td>0.126 °C</td>
+<td><strong>0.018 °C</strong></td>
+<td>0.017 °C</td>
+</tr>
+<tr>
+<td>Minimum temperature</td>
+<td>19.76 °C</td>
+<td>17.85 °C</td>
+<td>21.23 °C</td>
+</tr>
+<tr>
+<td>Degree-hours above 23 °C</td>
+<td>1265</td>
+<td><strong>1096</strong></td>
+<td>843</td>
+</tr>
+<tr>
+<td>Heater movement</td>
+<td>11 425 %</td>
+<td><strong>4362 % (−62 %)</strong></td>
+<td>4372 %</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Day group</th>
+<th>Days</th>
+<th>vs PID schedule</th>
+<th>vs PID 22 °C</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Standard</td>
+<td>4</td>
+<td>−11.5 %</td>
+<td><strong>−17.1 %</strong></td>
+</tr>
+<tr>
+<td>Synthetic</td>
+<td>9</td>
+<td>−9.0 %</td>
+<td>−11.8 %</td>
+</tr>
+<tr>
+<td>Real Texcoco</td>
+<td>2</td>
+<td><strong>−35.8 %</strong></td>
+<td><strong>−47.7 %</strong></td>
+</tr>
+<tr>
+<td>Kyrgyzstan 2024</td>
+<td>11</td>
+<td>−8.4 % (10 of 11)</td>
+<td>−10.6 % (11 of 11)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Per day</strong> the saving against the schedule runs from −38 % (sunny days) to +5 % (Figure 3, right). The only loss is Bishkek, 7 Jul: 29.7 against 28.2 kWh, on a hot day with almost no heating.</p>
+<p><img src="report_figures/fig14_savings_per_day.png" width="92%" alt="Energy of NN-MPC relative to PID per day"></p>
+<p><em>Figure 3. Energy of the NN-MPC relative to the PID on each evaluation day: holding 22 °C (left) and temperature
+integration against the PID schedule (right). Negative = the NN-MPC uses less.</em></p>
+<p><strong>Example days</strong> (NN-MPC / PID schedule / PID 22 °C):</p>
+<ul>
+<li>Texcoco, 14 Sep: 85 / 123 / 153 kWh;</li>
+<li>Bishkek, 8 Apr: 218 / 269 / 289 kWh (Figure 4).</li>
+</ul>
+<p><img src="report_figures/fig13_ti_day_bishkek.png" width="66%" alt="Temperature integration, Bishkek 8 April 2024"></p>
+<p><em>Figure 4. Temperature integration on a real April day in Bishkek: the NN-MPC lets the night cool to 18 °C before
+the sun comes; the PID schedule heats to 24.5 °C at first light. The midnight pre-heating is visible on the left.</em></p>
+<p><strong>Where the saving comes from:</strong></p>
+<ol>
+<li><strong>The sun is free heat, and the NN-MPC knows when it comes.</strong> It lets the night cool to 18 °C before a sunny day. The schedule jumps to 24.5 °C at first sun, runs the heater at 100 % at ≈ 06:30 and vents the surplus at noon.</li>
+<li><strong>The schedule over-delivers.</strong> It must be safe without knowing the weather, so on sunny days its daily mean is 23.2–23.5 °C, against 22.4–22.6 °C for the NN-MPC.</li>
+<li><strong>A cooler night loses less heat.</strong></li>
+</ol>
+<p><strong>Season matters.</strong> On cloudy winter days the saving is 1–3 %, because there is little sun to integrate.</p>
+<table>
+<thead>
+<tr>
+<th>Kyrgyz month</th>
+<th>Demand, kWh/day</th>
+<th>TI saving vs schedule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>January</td>
+<td>530–830</td>
+<td>1–3 %</td>
+</tr>
+<tr>
+<td>April</td>
+<td>180–420</td>
+<td>Bishkek 19 %, Cholpon-Ata 20 %, Osh 18 %, Naryn 12 %</td>
+</tr>
+<tr>
+<td>July</td>
+<td>20–150</td>
+<td>Naryn 12 %, Cholpon-Ata 36 %</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Weakness: pre-heating at midnight.</strong> At midnight the NN-MPC heats to 24–25 °C and then cools to 18 °C before dawn. Its 6-h horizon does not yet see the sun, and the rest of the day counts as 22 °C. A longer horizon needs a network that is accurate beyond 6 h.</p>
+<p><strong>Requirement:</strong></p>
+<ul>
+<li>The NN-MPC keeps the daily mean within 0.02 °C every day. The schedule misses it by up to 0.13 °C on 3 days, which favours the PID.</li>
+<li>The 18 °C limit is a steep penalty, not a hard constraint. It is touched on 13 of 27 days, by ≤ 0.15 °C (0.44 °C·h in total).</li>
+<li>Hours outside 18–27 °C are equal (84.1 against 83.3 h): summer afternoons that no controller can fix without cooling.</li>
+</ul>
+<h3>4.6 Real-time operation</h3>
+<table>
+<thead>
+<tr>
+<th>Over MQTT (4 standard days)</th>
+<th>Mean</th>
+<th>95 % under</th>
+<th>Slowest</th>
+<th>Over 500 ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PID</td>
+<td>&lt; 0.1 ms</td>
+<td>&lt; 0.1 ms</td>
+<td>0.5 ms</td>
+<td>0</td>
+</tr>
+<tr>
+<td>NN-MPC, hold 22 °C (1 h)</td>
+<td>20.1 ms</td>
+<td>40.6 ms</td>
+<td>95 ms</td>
+<td>0</td>
+</tr>
+<tr>
+<td>NN-MPC, band (1 h)</td>
+<td>19.1 ms</td>
+<td>38.0 ms</td>
+<td>91 ms</td>
+<td>0</td>
+</tr>
+<tr>
+<td>NN-MPC, TI (6 h)</td>
+<td>102.6 ms</td>
+<td>223 ms</td>
+<td>372 ms</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Horizon (4 standard days)</th>
+<th>0.5 h</th>
+<th>1 h</th>
+<th>2 h</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Energy</td>
+<td>891.1 kWh</td>
+<td>889.8 kWh</td>
+<td>890.3 kWh</td>
+</tr>
+<tr>
+<td>Time mean / max (spring day, alone)</td>
+<td>7 / 24 ms</td>
+<td>22 / 62 ms</td>
+<td>81 / 291 ms</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>All runs</strong> received 288 of 288 commands.</li>
+<li><strong>TI is 5× slower:</strong> it has the same 24 variables, but chains the network 72 times instead of 12.</li>
+<li><strong>SLSQP</strong> did not converge in 100 iterations on 34 of 7776 TI steps (0.4 %); the best plan found was applied.</li>
+<li><strong>A longer horizon</strong> does not change the energy at a fixed set-point, so 1 h is kept.</li>
+<li><strong>Raspberry Pi 4:</strong> not available. The 1-h NN-MPC should fit; TI may need CasADi-generated C code.</li>
+</ul>
+<h3>4.7 Status against the plan's criteria</h3>
+<table>
+<thead>
+<tr>
+<th>Criterion</th>
+<th>Target</th>
+<th>Result</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Network accuracy (5 min)</td>
+<td>&lt; 0.5 °C</td>
+<td>0.049 °C</td>
+<td>met</td>
+</tr>
+<tr>
+<td>Energy saving</td>
+<td>≥ 15 %</td>
+<td>fixed set-point +0.5 %; TI −10.1 % (schedule), −13.5 % (22 °C); standard −17.1 %, Texcoco −47.7 %</td>
+<td>some day groups only</td>
+</tr>
+<tr>
+<td>Temperature RMSE</td>
+<td>≤ 1.0 °C</td>
+<td>cold side 0.03 °C; total 3.7 °C from summer without cooling</td>
+<td>heating side</td>
+</tr>
+<tr>
+<td>Step time</td>
+<td>&lt; 500 ms</td>
+<td>20 / 95 ms; TI 103 / 372 ms (PC)</td>
+<td>met on PC</td>
+</tr>
+<tr>
+<td>Monitoring</td>
+<td>T, RH, VPD, light, soil</td>
+<td>logged every step</td>
+<td>met</td>
+</tr>
+<tr>
+<td>Kyrgyz weather</td>
+<td>4 cities</td>
+<td>12 evaluation days 2024, 180 training days 2023</td>
+<td>met</td>
+</tr>
+</tbody>
+</table>
+<h3>4.8 Limitations</h3>
+<ul>
+<li><strong>One unheated week</strong> is the only real data; the emulator is one-zone and its actuators are assumed. The validation (4.1) supports the conclusions, but no field test was done.</li>
+<li><strong>The forecast is ideal.</strong> A real forecast error would reduce the TI saving.</li>
+<li><strong>No noise or delays</strong> are modelled, which favours the high PID gain.</li>
+<li><strong>The network learns the emulator.</strong> It has a 2.1 °C error on real days at 1 h and is weak beyond 6 h.</li>
+<li><strong>16 Sep</strong> is both the network's validation day and an evaluation day.</li>
+<li><strong>TI limits are soft</strong> (up to 0.15 °C under 18 °C), and the horizon causes the midnight pre-heating.</li>
+<li><strong>The TI baseline</strong> is a fixed schedule.</li>
+<li><strong>Compute times</strong> were measured on a PC only.</li>
+</ul>
+<h2>5. Conclusion</h2>
+<h3>5.1 Summary of findings</h3>
+<p>All plan stages are implemented, tested and connected over MQTT:</p>
+<ul>
+<li>the emulator, calibrated and validated (2.1 °C, 2.3 °C on held-out days, robust to ±30 %);</li>
+<li>Kyrgyz weather;</li>
+<li>the network (0.049 °C at 5 min);</li>
+<li>the PID baselines;</li>
+<li>the NN-MPC with three objectives.</li>
+</ul>
+<p>They were compared on 27 days.</p>
+<ul>
+<li><strong>At a fixed set-point</strong> the NN-MPC cannot save energy, and neither can any controller (+0.5 %, ≤ 0.1 % possible). It controls better: −26 % cold-side error, −24 % heater movement, +5 % hours in band.</li>
+<li><strong>With temperature integration</strong> its forecast saves 10.1 % against the best day/night PID and 13.5 % against the 22 °C PID. The saving is up to 36–48 % on sunny days and 1–3 % in cloudy winters.</li>
+<li><strong>A step takes 20 ms</strong> (103 ms for TI), within the 500 ms budget.</li>
+</ul>
+<p>The NN-MPC's value lies in deciding <em>when</em> to heat where the goal allows it, not in tracking a fixed set-point.</p>
+<h3>5.2 Potential improvements</h3>
+<ol>
+<li>A network that estimates the hidden floor temperature (LSTM or state observer) for 12–24-h horizons.</li>
+<li>A day/night tariff or a heat pump with a temperature-dependent COP, where timing saves money even at a fixed set-point.</li>
+<li>Forecast errors, sensor noise and actuator delays.</li>
+<li>Humidity and VPD in the cost; cooling or shading.</li>
+<li>A second model (GreenLight [13], based on [12]).</li>
+<li>A rule-based TI baseline with a forecast.</li>
+<li>A measurement on a Raspberry Pi 4.</li>
+</ol>
+<h2>6. References</h2>
+<ol>
+<li>devdope. <em>Smart Greenhouse Climate Dataset.</em> Kaggle. https://www.kaggle.com/datasets/devdope/smart-greenhouse-climate-dataset</li>
+<li>Open-Meteo. <em>Historical Weather API.</em> https://open-meteo.com/en/docs/historical-weather-api</li>
+<li>J. B. Rawlings, D. Q. Mayne, M. Diehl. <em>Model Predictive Control: Theory, Computation, and Design,</em> 2nd ed. Nob Hill Publishing, 2017.</li>
+<li>K. J. Åström, T. Hägglund. <em>Advanced PID Control.</em> ISA, 2006.</li>
+<li>G. Pannocchia, J. B. Rawlings. Disturbance models for offset-free model-predictive control. <em>AIChE Journal,</em> 49(2), 2003.</li>
+<li>J. A. E. Andersson, J. Gillis, G. Horn, J. B. Rawlings, M. Diehl. CasADi: a software framework for nonlinear optimization and optimal control. <em>Mathematical Programming Computation,</em> 11, 2019.</li>
+<li>D. Kraft. <em>A software package for sequential quadratic programming.</em> DFVLR-FB 88-28, 1988.</li>
+<li>P. Virtanen et al. SciPy 1.0: fundamental algorithms for scientific computing in Python. <em>Nature Methods,</em> 17, 2020.</li>
+<li>A. Paszke et al. PyTorch: an imperative style, high-performance deep learning library. <em>NeurIPS,</em> 2019.</li>
+<li>D. P. Kingma, J. Ba. Adam: a method for stochastic optimization. <em>ICLR,</em> 2015.</li>
+<li>R. A. Light. Mosquitto: server and client implementation of the MQTT protocol. <em>Journal of Open Source Software,</em> 2(13), 2017.</li>
+<li>B. H. E. Vanthoor, C. Stanghellini, E. J. van Henten, P. H. B. de Visser. A methodology for model-based greenhouse design: Part 1, a greenhouse climate model for a broad range of designs and climates. <em>Biosystems Engineering,</em> 110(4), 2011.</li>
+<li>D. Katzin, S. van Mourik, F. Kempkes, E. J. van Henten. GreenLight – an open source model for greenhouses with supplemental lighting. <em>Biosystems Engineering,</em> 194, 2020.</li>
+<li>O. Tetens. Über einige meteorologische Begriffe. <em>Zeitschrift für Geophysik,</em> 6, 1930.</li>
+<li>H. Hersbach et al. The ERA5 global reanalysis. <em>Quarterly Journal of the Royal Meteorological Society,</em> 146(730), 2020.</li>
+<li>ASAE EP406. <em>Heating, Ventilating and Cooling Greenhouses.</em> American Society of Agricultural Engineers (engineering practice).</li>
+<li>A. J. Both. <em>Greenhouse Glazing.</em> Michigan State University / Rutgers University extension. https://www.canr.msu.edu/floriculture/uploads/files/AJBothGreenhouseGlazing.pdf</li>
+<li>University of Florida IFAS Extension. <em>Fan Ventilation for Greenhouses,</em> publication AE030. https://edis.ifas.ufl.edu/publication/AE030</li>
+<li>O. Körner, H. Challa. Design for an improved temperature integration concept in greenhouse cultivation. <em>Computers and Electronics in Agriculture,</em> 39(1), 2003.</li>
+<li>B. Efron, R. J. Tibshirani. <em>An Introduction to the Bootstrap.</em> Chapman &amp; Hall, 1993.</li>
+<li>University of Georgia Cooperative Extension. <em>Greenhouses: Heating, Ventilation and Cooling,</em> bulletin B792. https://fieldreport.caes.uga.edu/publications/B792/greenhouses-heating-ventilation-and-cooling/</li>
+</ol></body></html>

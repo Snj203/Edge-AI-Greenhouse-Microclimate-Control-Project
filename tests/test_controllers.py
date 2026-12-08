@@ -69,7 +69,9 @@ def test_modes(cfg):
 # After hot hours, a cold reading turns the heater on, keeps the vents closed and resets the vent loop
 def test_no_venting_while_heating(cfg):
     target = cfg["target"]["temperature"]
-    ctrl = PIDController.from_config(cfg, "heat_vent")
+    # fixed vent gains that stay below saturation at +3 °C, so the integral can build up (anti-windup
+    # stops it when the output saturates, which the tuned gains may do)
+    ctrl = PIDController.from_config(cfg, "heat_vent", vent_kp=30.0, vent_ki=0.5)
     for _ in range(36):                          # 3 hot hours: the vent integral builds up
         ctrl({"temperature": target + 3})
     assert ctrl.vent.integral > 0

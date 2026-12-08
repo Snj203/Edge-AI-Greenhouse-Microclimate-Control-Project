@@ -57,14 +57,23 @@ def greenhouse_data(cfg: dict | None = None) -> pd.DataFrame:
     return df[~df["setup_period"]].reset_index(drop=True)
 
 
-# Outdoor weather at every row, interpolated between the hourly OpenMeteo values.
-# Solar radiation is an hourly mean, so it is placed in the middle of its hour (−30 min).
-def smooth_outdoor(df: pd.DataFrame) -> pd.DataFrame:
-    hourly = df.groupby(df["time"].dt.floor("h"))[list(OUTDOOR_COLUMNS)].first()
-    t_rows = to_seconds(df["time"])
-    out = pd.DataFrame({"time": df["time"]})
-    for col, name in OUTDOOR_COLUMNS.items():
+# Hourly OpenMeteo weather (columns outdoor_temp, outdoor_rh, solar_radiation, wind_speed) interpolated
+# to the given times. Solar radiation is the mean of the preceding hour, so it is placed in the middle
+# of that hour (−30 min).
+def interpolate_hourly(hourly_times, hourly: pd.DataFrame, times) -> pd.DataFrame:
+    t_hours = to_seconds(hourly_times)
+    t_rows = to_seconds(times)
+    out = pd.DataFrame({"time": pd.DatetimeIndex(times)})
+    for name in OUTDOOR_COLUMNS.values():
         shift = -1800 if name == "solar_radiation" else 0
-        out[name] = np.interp(t_rows, to_seconds(hourly.index) + shift, hourly[col].to_numpy())
+        out[name] = np.interp(t_rows, t_hours + shift, hourly[name].to_numpy(dtype=float))
     out["solar_radiation"] = out["solar_radiation"].clip(lower=0)
+    return out
+
+
+# Outdoor weather at every row of the dataset, interpolated between the hourly OpenMeteo values
+def smooth_outdoor(df: pd.DataFrame) -> pd.DataFrame:
+    hourly = df.groupby(df["time"].dt.floor("h"))[list(OUTDOOR_COLUMNS)].first().rename(columns=OUTDOOR_COLUMNS)
+    out = interpolate_hourly(hourly.index, hourly, df["time"])
+    out.index = df.index
     return out
