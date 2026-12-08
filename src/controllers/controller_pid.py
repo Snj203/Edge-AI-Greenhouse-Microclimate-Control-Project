@@ -62,15 +62,19 @@ class PID:
 
 # Greenhouse PID controller: heater loop, plus a vent loop in the heat_vent variant
 class PIDController(Controller):
-    # Store the loops; the name tells the variant
-    def __init__(self, heater: PID, vent: PID | None = None, name: str | None = None):
+    # Store the loops; the name tells the variant. schedule = (night set-point, day set-point, light threshold
+    # in W/m²): the heating set-point follows the sun (a fixed day/night schedule for temperature integration)
+    def __init__(self, heater: PID, vent: PID | None = None, name: str | None = None,
+                 schedule: tuple[float, float, float] | None = None):
         super().__init__()
         self.heater = heater
         self.vent = vent
         self.name = name or ("pid_heat_vent" if vent else "pid_heat")
+        self.schedule = schedule
 
     # Build from the config. `gains` override it: kp, ki, kd (heater loop),
-    # vent_kp, vent_ki, vent_kd, vent_offset (vent loop)
+    # vent_kp, vent_ki, vent_kd, vent_offset (vent loop); setpoint (heating set-point, default the config
+    # target) and vent_setpoint (absolute, default config target + vent offset); name
     @classmethod
     def from_config(cls, cfg: dict, mode: str = "heat_vent", **gains) -> "PIDController":
         if mode not in MODES:
@@ -79,15 +83,20 @@ class PIDController(Controller):
         v = p["ventilation"]
         dt = cfg["emulator"]["timestep_minutes"]
         target = cfg["target"]["temperature"]
+        setpoint = float(gains.get("setpoint", target))
         limit = p["anti_windup_limit"]
         heater = PID(gains.get("kp", p["kp"]), gains.get("ki", p["ki"]), gains.get("kd", p["kd"]),
-                     target, dt, integral_limit=limit)
+                     setpoint, dt, integral_limit=limit)
         vent = None
         if mode == "heat_vent":
+            vent_sp = gains.get("vent_setpoint", target + gains.get("vent_offset", v["setpoint_offset"]))
             vent = PID(gains.get("vent_kp", v["kp"]), gains.get("vent_ki", v["ki"]), gains.get("vent_kd", v["kd"]),
-                       target + gains.get("vent_offset", v["setpoint_offset"]), dt, cooling=True,
-                       integral_limit=limit)
-        return cls(heater, vent, name=f"pid_{mode}")
+                       float(vent_sp), dt, cooling=True, integral_limit=limit)
+        schedule = None
+        if "night_setpoint" in gains:
+            schedule = (float(gains["night_setpoint"]), float(gains["day_setpoint"]),
+                        float(gains.get("light_threshold", 20.0)))
+        return cls(heater, vent, name=gains.get("name", f"pid_{mode}"), schedule=schedule)
 
     # Reset both loops before a new run
     def reset(self):
@@ -98,6 +107,9 @@ class PIDController(Controller):
     # Heater from the heater loop; vents only while the heater is off
     def compute(self, obs: dict) -> tuple[float, float]:
         t = obs["temperature"]
+        if self.schedule:
+            night, day, threshold = self.schedule
+            self.heater.setpoint = day if obs.get("solar_radiation", 0.0) > threshold else night
         heater = self.heater.update(t)
         if self.vent is None:
             return heater, 0.0

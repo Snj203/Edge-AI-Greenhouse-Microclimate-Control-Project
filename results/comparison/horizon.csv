@@ -1,0 +1,4 @@
+horizon_steps,horizon_hours,days,total_kwh,temp_rmse_c,temp_rmse_cold_c,cold_degree_hours,warm_degree_hours,heater_travel_pct,latency_mean_ms,latency_p95_ms,latency_max_ms
+6,0.5,4,891.1,4.0925,0.022238,0,155.94,456.89,7.1176,15.6,23.782
+12,1,4,889.76,4.0916,0.027855,0,155.84,456.18,21.797,43.156,62.324
+24,2,4,890.28,4.091,0.047266,0,155.74,476.31,80.691,211,291.09

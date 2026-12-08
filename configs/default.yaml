@@ -155,6 +155,14 @@ nn:
     # so their weather is never used for training
     dataset_weather_days: ["2025-09-12", "2025-09-13", "2025-09-15"]
     kyrgyz_episodes_per_month: 15 # emulator days per city and month of kyrgyz_weather.train_year (random days)
+    # Share of emulator days that start from a heated greenhouse: before the day a thermostat holds a random
+    # set-point for `days` days, so the floor heat store is charged as in the controller runs. Without such
+    # days the network underestimated the temperature of a heated greenhouse by ~1 °C (the floor is not
+    # among its inputs), see results/old_coldstart/
+    warm_start:
+      share: 0.7
+      days: 5
+      target_range: [18.0, 24.0]
     # real Texcoco days (indoor measurements): listed days go to val/test, all others to train
     real_val_days: ["2025-09-16"]
     real_test_days: ["2025-09-14", "2025-09-17"]
@@ -170,6 +178,10 @@ experiment:
   # tuning days with real Kyrgyz weather (training year 2023, the comparison uses 2024), added to the
   # 9 synthetic tuning days so that PID gains and γ are also tuned for frost
   kyrgyz_tuning_days: ["kg:bishkek:2023-01-20", "kg:naryn:2023-04-20", "kg:osh:2023-07-20"]
+  # real Texcoco days of the comparison besides the standard day (weather_profiles.dataset.day); their
+  # weather is not in the network's training data (nn.data.dataset_weather_days)
+  texcoco_eval_days: ["2025-09-16", "2025-09-17"]
+  forecast_extra_hours: 12  # weather is built this much past the evaluated day, for the forecast of long horizons
 
 # PID controller, run every 5 min; time unit of the gains = minutes.
 # (tuned) values are written by: python scripts/tune_pid.py --write-config
@@ -183,6 +195,11 @@ pid:
     kp: 100.0               # (tuned) %/°C
     ki: 4.0                 # (tuned) %/(°C·min)
     kd: 0.0                 # (tuned) %·min/°C
+  ti:                       # temperature integration (pid_ti): fixed day/night heating set-points, same gains.
+    night_setpoint: 20.5    # (tuned) °C while the sun is below light_threshold   scripts/tune_pid_ti.py --write-config
+    day_setpoint: 24.5      # (tuned) °C
+    vent_setpoint: 26.5     # °C vents open above (requirement: never above mpc.ti.high = 27 °C)
+    light_threshold: 20.0   # W/m² outdoor sun: "day" above this
 
 # NN-MPC controller: J = Σ α·energy + β·(T − target)² + γ·(change of the actuators)² over the horizon
 mpc:
@@ -190,6 +207,22 @@ mpc:
   alpha: 1.0                # weight of energy, per kWh (heater + fans, whole greenhouse)
   beta: 10.0                # weight of the temperature error, per °C² per step
   move_weight: 30.0         # (tuned) γ, weight of actuator changes (fractions 0–1): scripts/tune_mpc.py --write-config
+  objective: "track"        # track: β·(T − target)² (the plan's);  band: β·(distance outside the band)²
+  band: [21.0, 23.0]        # °C comfort band of the band objective
+  move_weight_band: 30.0    # (tuned) γ for the band objective: scripts/tune_mpc.py --objective band --write-config
+  # Temperature integration (nn_mpc_ti): plants need the daily mean, not 22 °C every minute. Requirement
+  # (same for the PID schedule pid_ti): mean of each calendar day ≥ mean_target, always within low..high
+  ti:
+    mean_target: 22.0       # °C
+    window_steps: 288       # steps per day: today's mean = measured since midnight + predicted rest within the horizon
+    low: 18.0               # °C limits, as a steep (soft) penalty per step
+    high: 27.0
+    limit_weight: 100.0     # per °C² per step outside low..high
+    mean_weight: 2000.0     # per °C² of mean below mean_target
+    horizon_steps: 72       # 6 h (12 h was tried: the network's 12-h prediction is off by ~1-2 °C, see report)
+    block_steps: 6          # each actuator level is held 30 min (12 × 2 = 24 decision variables)
+    bias_steps: 12          # the bias accumulates over the first hour only, then the offset is kept
+    move_weight: 30.0       # γ between blocks
   max_iterations: 100       # SLSQP iterations per control step at most
   interlock: true           # same rule as the PID: no ventilation while the heater is on
   bias_gain: 0.3            # model correction: share of the one-step temperature error added to the bias

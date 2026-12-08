@@ -47,16 +47,17 @@ COLOR, INK_2 = "#2a78d6", "#52514e"
 _days = None  # tuning days, built once per worker process
 
 
-# One tuning run (in a worker process): NN-MPC with move penalty gamma on tuning day i -> metrics
-def tuning_run(job: tuple[float, int]) -> dict:
+# One tuning run (in a worker process): NN-MPC (objective) with move penalty gamma on tuning day i -> metrics
+def tuning_run(job: tuple[float, int, str]) -> dict:
     global _days
-    gamma, i = job
+    gamma, i, objective = job
     cfg = load_config()
     if _days is None:
         _days = tuning_weather(cfg)
     day = _days[i]
-    mpc = NNMPCController.from_config(cfg, move_weight=gamma, interlock=False)
-    log = run_offline(mpc, warm_emulator(day["weather"], day["cfg"]), day["weather"])
+    mpc = NNMPCController.from_config(cfg, move_weight=gamma, interlock=False, objective=objective)
+    warm_target = mpc.band[0] if objective == "band" else None  # the band controller holds the lower edge
+    log = run_offline(mpc, warm_emulator(day["weather"], day["cfg"], target=warm_target), day["weather"])
     m = control_metrics(log, cfg)
     return {"gamma": gamma, "day": f"tuning_{day['profile']}_s{day['seed']}", "profile": day["profile"], **m,
             "move_max_actuator": max(m["heater_travel_pct"], m["vent_travel_pct"]) / (len(log) - 1)}
@@ -100,18 +101,18 @@ def plot(summary: pd.DataFrame, chosen: float, path: Path):
     plt.close(fig)
 
 
-# Replace the value of mpc.move_weight in the config, keeping its comment
-def write_config(gamma: float, path: Path = DEFAULT_CONFIG_PATH):
+# Replace the value of mpc.<key> (move_weight or move_weight_band) in the config, keeping its comment
+def write_config(gamma: float, path: Path = DEFAULT_CONFIG_PATH, key: str = "move_weight"):
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     for i, line in enumerate(lines):
-        if line.startswith("  move_weight:"):
-            text = f"  move_weight: {float(gamma)!r}"
+        if line.startswith(f"  {key}:"):
+            text = f"  {key}: {float(gamma)!r}"
             hash_pos = line.find("#")
             lines[i] = text.ljust(hash_pos) + line[hash_pos:] if hash_pos > len(text) else text + "\n"
             path.write_text("".join(lines), encoding="utf-8")
-            print(f"Wrote move_weight {gamma:g} to {path}")
+            print(f"Wrote {key} {gamma:g} to {path}")
             return
-    raise ValueError(f"mpc.move_weight not found in {path}")
+    raise ValueError(f"mpc.{key} not found in {path}")
 
 
 # Run all γ × tuning days (or reuse the saved runs), summarise, plot, optionally write the config
@@ -120,13 +121,16 @@ def main():
     parser.add_argument("--write-config", action="store_true", help="store the chosen γ in configs/default.yaml")
     parser.add_argument("--replot", action="store_true", help="reuse results/mpc/tuning_runs.csv, no new runs")
     parser.add_argument("--workers", type=int, default=max(1, min(6, (os.cpu_count() or 2) - 2)))
+    parser.add_argument("--objective", choices=["track", "band"], default="track",
+                        help="cost of the tuned NN-MPC; band writes mpc.move_weight_band and *_band files")
     args = parser.parse_args()
 
     out = ensure_dir("results/mpc")
+    sfx = "" if args.objective == "track" else "_band"
     if args.replot:
-        runs = pd.read_csv(out / "tuning_runs.csv")
+        runs = pd.read_csv(out / f"tuning_runs{sfx}.csv")
     else:
-        jobs = [(float(g), i) for g in GAMMAS for i in range(N_DAYS)]
+        jobs = [(float(g), i, args.objective) for g in GAMMAS for i in range(N_DAYS)]
         print(f"{len(jobs)} runs on {args.workers} worker processes")
         t0, rows = time.time(), []
         with ProcessPoolExecutor(args.workers) as pool:
@@ -135,16 +139,16 @@ def main():
                 if n % 9 == 0:
                     print(f"  {n}/{len(jobs)} runs  ({time.time() - t0:.0f}s)", flush=True)
         runs = pd.DataFrame(rows)
-        runs.round(4).to_csv(out / "tuning_runs.csv", index=False)
+        runs.round(4).to_csv(out / f"tuning_runs{sfx}.csv", index=False)
 
     summary, chosen = summarize(runs)
-    summary.round(4).to_csv(out / "tuning.csv", index=False)
-    plot(summary, chosen, out / "tuning.png")
+    summary.round(4).to_csv(out / f"tuning{sfx}.csv", index=False)
+    plot(summary, chosen, out / f"tuning{sfx}.png")
     print("\n" + summary.round(3).to_string(index=False))
     print(f"\nSmallest gamma within {MAX_MOVE} %/step: {chosen:g}")
-    print(f"Saved {out / 'tuning.csv'}, tuning_runs.csv and tuning.png")
+    print(f"Saved {out / f'tuning{sfx}.csv'}, tuning_runs{sfx}.csv and tuning{sfx}.png")
     if args.write_config:
-        write_config(chosen)
+        write_config(chosen, key="move_weight" + sfx)
 
 
 if __name__ == "__main__":

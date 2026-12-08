@@ -7,6 +7,15 @@ measured one (least squares).
 
     python scripts/calibrate_emulator.py                 # fit, report, plot (~1 min)
     python scripts/calibrate_emulator.py --write-config  # also save the values in configs/default.yaml
+    python scripts/calibrate_emulator.py --cv            # leave-one-day-out check (~10 min, parallel)
+
+Leave-one-day-out (--cv): for each of the 6 full days, the temperature/humidity parameters are fitted
+with that day's samples left out of the error, then the emulator is scored on that day only.
+The simulation still runs through the whole week (the state has to come from somewhere), but the
+held-out day's measurements are never seen by the fit. Each fold starts from the config values
+(the full-week fit), so the folds only show how far the optimum moves without the day.
+Output: results/calibration/cv.csv (one row per day: in-sample vs held-out RMSE, R², bias, and
+the fitted parameters of the fold).
 """
 
 import argparse
@@ -14,6 +23,7 @@ import json
 import re
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -23,6 +33,7 @@ import matplotlib
 matplotlib.use("Agg")  # figures go to files only, no windows (safe next to the MQTT threads)
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 from scipy.optimize import least_squares
 
 from src.emulator.greenhouse_emulator import GreenhouseEmulator, PhysicsParams
@@ -109,7 +120,9 @@ def simulate(params: PhysicsParams, data, weather) -> dict[str, np.ndarray]:
 
 # Least-squares fit of the parameters in `bounds` so that the simulated `targets` match the data.
 # The optimiser works on a 0..1 scale per parameter (log scale for those spanning orders of magnitude).
-def fit(base: PhysicsParams, data, weather, bounds: dict, targets: list[str], label: str) -> PhysicsParams:
+# `keep` (optional): rows whose errors count (the rest is simulated but ignored, for cross-validation).
+def fit(base: PhysicsParams, data, weather, bounds: dict, targets: list[str], label: str,
+        keep: np.ndarray | None = None) -> PhysicsParams:
     names = list(bounds)
     lo = np.array([bounds[k][0] for k in names], float)
     hi = np.array([bounds[k][1] for k in names], float)
@@ -128,6 +141,8 @@ def fit(base: PhysicsParams, data, weather, bounds: dict, targets: list[str], la
 
     masks = {k: (data["soil_moisture_valid"] if k == "soil_moisture" else data[MEASURED[k]].notna()).to_numpy()
              for k in targets}
+    if keep is not None:
+        masks = {k: m & keep for k, m in masks.items()}
 
     # errors (simulated − measured) that least squares makes small
     def residuals(z):
@@ -167,6 +182,53 @@ def report(sim, data) -> dict:
         metrics[k] = {"rmse": round(rmse, 3), "bias": round(float(err.mean()), 3), "r2": round(r2, 3)}
         print(f"  {k:<17} {rmse:7.3f} {err.mean():8.3f} {r2:6.2f}")
     return metrics
+
+
+# RMSE, bias and R² of temperature, humidity and soil temperature on the rows in `mask`
+def day_scores(sim, data, mask, prefix: str) -> dict:
+    row = {}
+    for k in ("temperature", "humidity", "soil_temperature"):
+        y = data[MEASURED[k]].to_numpy()[mask]
+        err = sim[k][mask] - y
+        row[f"{prefix}_{k}_rmse"] = float(np.sqrt(np.mean(err ** 2)))
+        row[f"{prefix}_{k}_bias"] = float(err.mean())
+        row[f"{prefix}_{k}_r2"] = float(1 - np.sum(err ** 2) / np.sum((y - y.mean()) ** 2))
+    return row
+
+
+# One fold: fit without `day`, score on `day` (held out) and with the full-week parameters (in sample)
+def cv_fold(day: str) -> dict:
+    cfg = load_config()
+    data = greenhouse_data(cfg)
+    weather = smooth_outdoor(data)
+    held = (data["time"].dt.date.astype(str) == day).to_numpy()
+    full = PhysicsParams.from_config(cfg)
+    params = fit(full, data, weather, FITTED, ["temperature", "humidity", "soil_temperature"],
+                 f"without {day}", keep=~held)
+    row = {"day": day, **day_scores(simulate(full, data, weather), data, held, "in_sample"),
+           **day_scores(simulate(params, data, weather), data, held, "held_out")}
+    row.update({f"param_{k}": float(getattr(params, k)) for k in FITTED})
+    return row
+
+
+# Leave-one-day-out over the full days, in parallel
+def cross_validate(out: Path):
+    cfg = load_config()
+    dates = greenhouse_data(cfg)["time"].dt.date.astype(str)
+    days = [d for d, n in dates.value_counts().sort_index().items() if n >= 288]
+    print(f"Leave-one-day-out on {len(days)} days: {days}")
+    with ProcessPoolExecutor(max_workers=len(days)) as pool:
+        rows = list(pool.map(cv_fold, days))
+    df = pd.DataFrame(rows)
+    full = PhysicsParams.from_config(cfg)
+    df.loc[len(df)] = {"day": "full_week_fit", **{f"param_{k}": float(getattr(full, k)) for k in FITTED}}
+    df.to_csv(out / "cv.csv", index=False)
+    cols = ["day", "in_sample_temperature_rmse", "held_out_temperature_rmse", "held_out_temperature_r2",
+            "in_sample_humidity_rmse", "held_out_humidity_rmse", "held_out_soil_temperature_rmse"]
+    print(df[cols].round(3).to_string(index=False))
+    scored = df[df["day"] != "full_week_fit"]
+    print(f"\n  mean held-out temperature RMSE {scored['held_out_temperature_rmse'].mean():.2f} °C "
+          f"(in sample {scored['in_sample_temperature_rmse'].mean():.2f}); saved {out / 'cv.csv'}")
 
 
 # Measured vs simulated for the whole week
@@ -218,10 +280,14 @@ def write_config(params: PhysicsParams, path: Path = DEFAULT_CONFIG_PATH):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--write-config", action="store_true", help="save the fitted values in configs/default.yaml")
+    parser.add_argument("--cv", action="store_true", help="leave-one-day-out check of the fit")
     args = parser.parse_args()
 
     cfg = load_config()
     out = ensure_dir("results/calibration")
+    if args.cv:
+        cross_validate(out)
+        return
     data = greenhouse_data(cfg)
     weather = smooth_outdoor(data)
     print(f"Calibrating on {len(data)} samples")

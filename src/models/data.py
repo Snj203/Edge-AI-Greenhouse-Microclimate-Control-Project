@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from src.emulator.greenhouse_emulator import LUX_PER_PPFD
-from src.emulator.simulation import create_emulator, run
+from src.emulator.simulation import create_emulator, hold_target_policy, run
 from src.emulator.weather import KG_PREFIX, SYNTHETIC_PROFILES, build_weather
 from src.utils.config import load_config
 from src.utils.dataset import greenhouse_data, smooth_outdoor
@@ -26,7 +26,7 @@ STATE_EXT = STATE_PLAN + ["soil_temperature"]
 CONTROLS = ["heater_power", "ventilation_rate"]
 WEATHER_PLAN = ["solar_radiation", "outdoor_temp"]
 WEATHER_EXT = WEATHER_PLAN + ["outdoor_humidity", "wind_speed"]
-META = ["episode", "step", "source", "profile", "policy", "time", "valid", "split"]
+META = ["episode", "step", "source", "profile", "policy", "warm", "time", "valid", "split"]
 
 # share of emulator days per control style
 POLICY_MIX = {"random": 0.40, "thermostat": 0.35, "sweep": 0.15, "off": 0.10}
@@ -121,6 +121,7 @@ def generate_emulator_data(cfg: dict | None = None, episodes_per_profile: int = 
     if kyrgyz_per_month:
         jobs += [(prof, None, group) for prof, group in kyrgyz_training_days(cfg, kyrgyz_per_month, rng)]
 
+    warm = cfg["nn"]["data"].get("warm_start", {})
     frames = []
     for i, (profile, day, group) in enumerate(jobs):
         if profile == "dataset":
@@ -133,12 +134,20 @@ def generate_emulator_data(cfg: dict | None = None, episodes_per_profile: int = 
         weather = build_weather(ep_cfg, profile, hours=24, seed=int(rng.integers(1_000_000)))
         kind = rng.choice(list(POLICY_MIX), p=list(POLICY_MIX.values()))
         policy = make_policy(kind, rng, len(weather))
-        log = run(create_emulator(weather, ep_cfg, spin_up_days=1), weather, policy)
+        is_warm = bool(rng.random() < warm.get("share", 0.0))
+        if is_warm:  # a heated greenhouse: a thermostat held a random set-point for some days before
+            t_set = float(rng.uniform(*warm["target_range"]))
+            spin = hold_target_policy(t_set, vent_above=t_set + float(rng.uniform(1.0, 3.0)))
+            emu = create_emulator(weather, ep_cfg, spin_up_days=int(warm["days"]), spin_up_policy=spin)
+        else:        # a greenhouse without control the day before
+            emu = create_emulator(weather, ep_cfg, spin_up_days=1)
+        log = run(emu, weather, policy)
         tr = _transitions(log)
         tr["episode"] = f"emu{i:04d}"
         tr["source"] = "emulator"
         tr["profile"] = group
         tr["policy"] = kind
+        tr["warm"] = is_warm
         frames.append(tr)
         if verbose and (i + 1) % 50 == 0:
             print(f"  emulator days: {i + 1}/{len(jobs)}")
@@ -177,6 +186,7 @@ def real_data(cfg: dict | None = None) -> pd.DataFrame:
     df["source"] = "real"
     df["profile"] = "texcoco"
     df["policy"] = "off"
+    df["warm"] = False
     return df.iloc[:-1].reset_index(drop=True)
 
 

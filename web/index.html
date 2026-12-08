@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Day replay · PID vs NN-MPC greenhouse control</title>
+<meta name="description" content="Replay a simulated 24-hour greenhouse run step by step: a PID and a neural-network model predictive controller side by side.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M4 28V17C4 9 10 5 16 5s12 4 12 12v11z' fill='%23233B32'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">Edge-AI greenhouse microclimate control · day replay</p>
+    <h1>One day in the greenhouse,<br>PID vs NN-MPC</h1>
+    <p class="lead">Every 5-minute step of a 24-hour run: what each controller did and what it cost. Choose a goal
+      and a day, or start from one of the four stories.</p>
+    <ul class="tags" aria-label="About the data">
+      <li class="tag tag-stamp">Simulated</li>
+      <li class="tag" id="tag-weather">Weather</li>
+      <li class="tag">NN-MPC gets a perfect weather forecast</li>
+    </ul>
+    <button type="button" class="guide-open" id="open-guide" aria-controls="guide">How to read the charts</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <section aria-label="Stories" class="stories" id="stories"></section>
+
+  <section class="story-note" id="story-note" aria-live="polite" hidden></section>
+
+  <section class="controls" aria-label="Choose what to replay">
+    <div class="control">
+      <span class="control-label" id="goal-label">Goal</span>
+      <div class="segmented" role="radiogroup" aria-labelledby="goal-label" id="goals"></div>
+    </div>
+    <div class="control">
+      <label class="control-label" for="day">Day</label>
+      <select id="day"></select>
+    </div>
+  </section>
+  <p class="rule" id="rule"></p>
+
+  <section class="transport" aria-label="Time">
+    <button type="button" class="play" id="play" aria-label="Play">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path id="play-icon" d="M6 4l10 6-10 6z"/></svg>
+    </button>
+    <output class="clock" id="clock" for="time">00:00</output>
+    <input type="range" id="time" min="0" max="287" step="1" value="0" aria-label="Time of day">
+    <div class="segmented speed" role="radiogroup" aria-label="Replay speed" id="speeds"></div>
+  </section>
+  <p class="weather-now" id="weather-now" aria-live="off"></p>
+
+  <section class="panels" aria-label="The two greenhouses">
+    <article class="panel" id="panel-pid">
+      <header class="panel-head">
+        <span class="key key-pid" aria-hidden="true"></span>
+        <h2 class="panel-title">PID</h2>
+        <p class="panel-sub" data-ref="sub"></p>
+      </header>
+      <svg class="house" viewBox="0 0 640 380" role="img" data-ref="svg"></svg>
+      <dl class="readouts" data-ref="readouts"></dl>
+      <p class="panel-extra" data-ref="extra"></p>
+    </article>
+    <article class="panel" id="panel-mpc">
+      <header class="panel-head">
+        <span class="key key-mpc" aria-hidden="true"></span>
+        <h2 class="panel-title">NN-MPC</h2>
+        <p class="panel-sub" data-ref="sub"></p>
+      </header>
+      <svg class="house" viewBox="0 0 640 380" role="img" data-ref="svg"></svg>
+      <dl class="readouts" data-ref="readouts"></dl>
+      <p class="panel-extra" data-ref="extra"></p>
+    </article>
+  </section>
+
+  <section class="charts-block" aria-label="The day in charts">
+    <div class="charts-head">
+      <h2>The whole day</h2>
+      <ul class="legend" id="legend"></ul>
+    </div>
+    <p class="hint">Hover a chart to read the values; click or drag to move the replay there.</p>
+    <details class="guide" id="guide">
+      <summary>How to read the charts</summary>
+      <div class="guide-body">
+        <p>All six charts share one time axis, 00:00–24:00 in 5-minute steps. The dark vertical line is the replay
+          time. Terracotta is the PID, green is the NN-MPC.</p>
+        <dl class="guide-list">
+          <div><dt>Sun outside, W/m²</dt>
+            <dd>Solar radiation outside. The NN-MPC gets this curve in advance as its forecast; the PID only sees
+              the warming it causes. Sunny days are where looking ahead pays.</dd></div>
+          <div><dt>Outdoor air, °C</dt>
+            <dd>The colder it is outside, the more heat the greenhouse loses and the more both controllers must
+              heat.</dd></div>
+          <div><dt>Greenhouse air, °C</dt>
+            <dd>The main chart. Grey-green lines mark the goal: the 22&nbsp;°C target, the 21–23&nbsp;°C band, or
+              the 18–27&nbsp;°C limits with a daily mean of at least 22&nbsp;°C (temperature integration). The
+              light green window after the cursor is how far ahead the NN-MPC is planning: 1&nbsp;h or 6&nbsp;h.</dd></div>
+          <div><dt>Heater, %</dt>
+            <dd>Share of the full heater power: 500&nbsp;W/m², or 300&nbsp;W/m² in story 04. A flat line at
+              100&nbsp;% means the heater is at its limit, and the controller no longer matters.</dd></div>
+          <div><dt>Vents, %</dt>
+            <dd>0&nbsp;% is closed, 100&nbsp;% fully open (30 air changes per hour). Both controllers keep the
+              vents closed while the heater is on.</dd></div>
+          <div><dt>Energy so far, kWh</dt>
+            <dd>Heater plus fans of the 100&nbsp;m² greenhouse since midnight. A steeper line means more power;
+              the gap at 24:00 is the energy difference in the day totals.</dd></div>
+        </dl>
+        <h3>What to look for</h3>
+        <ul>
+          <li><b>Hold 22&nbsp;°C on a winter day:</b> the air and heater lines lie on top of each other and the
+            energy ends almost equal. At a fixed set-point the heat loss sets the energy, not the controller.</li>
+          <li><b>Temperature integration on a sunny day:</b> before sunrise the NN-MPC lets the air fall towards
+            18&nbsp;°C, because it knows the sun will bring the daily mean back. The PID schedule jumps to
+            24.5&nbsp;°C as soon as the sun is up. The energy lines split in the morning.</li>
+          <li><b>A heater that is too small (story 04):</b> both heater lines stay at 100&nbsp;% through the night
+            and the air falls in both greenhouses alike: a hardware limit, not a control one.</li>
+        </ul>
+        <h3>The rest of the page</h3>
+        <ul>
+          <li><b>The greenhouses:</b> the air colour runs from blue (cold) through beige (about 22&nbsp;°C) to
+            orange (hot). The glow at the floor is the heater, the flaps on the ridge are the vents, and the sun
+            moves with the time of day. The thermometer marks the goal.</li>
+          <li><b>Day totals:</b> <i>cold-side RMSE</i> is the error below the target only; <i>heater movement
+            <span class="nobr">Σ|Δu|</span></i> adds up every change of the heater command, so lower means smoother; <i>heater at its
+            limit</i> counts the hours at 99&nbsp;% or more.</li>
+          <li><b>Controls:</b> Space plays or pauses; ←/→ moves 5 minutes, Shift + ←/→ one hour. The address bar
+            keeps the goal, day and time, so a copied link opens the same moment.</li>
+        </ul>
+      </div>
+    </details>
+    <div id="charts" class="charts"></div>
+  </section>
+
+  <section class="summary" aria-label="Day totals">
+    <h2>Day totals</h2>
+    <p class="hint" id="summary-hint"></p>
+    <div class="table-scroll"><table id="summary"></table></div>
+    <p class="saturation" id="saturation" hidden></p>
+  </section>
+
+  <details class="data-table">
+    <summary>Hourly values as a table</summary>
+    <div class="table-scroll"><table id="hourly"></table></div>
+  </details>
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <h2>How these runs were made</h2>
+    <p>Both controllers run in closed loop on the project's greenhouse emulator: an energy and water balance of a
+      100&nbsp;m² greenhouse, calibrated on one measured week of a real greenhouse in Texcoco, Mexico. Every run is
+      warm-started for 7 days, then logged for 24 hours in 5-minute steps. Weather is either real (the Texcoco site,
+      or Open-Meteo archive data for four Kyrgyz cities in 2024) or a synthetic profile. The NN-MPC plans with a
+      neural network of the greenhouse and receives the actual future weather as its forecast. The day totals are
+      the ones in the final report.</p>
+    <p>Energy is heater plus ventilation fans for the whole greenhouse. "Energy by 06:35" includes the step that
+      starts at 06:30.</p>
+    <p class="credits">Minbaev Sanzhar · COMSE-23 ·
+      <a href="https://github.com/Snj203/Edge-AI-Greenhouse-Microclimate-Control-Project">Source code and report</a></p>
+  </div>
+</footer>
+
+<div class="tooltip" id="tooltip" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
