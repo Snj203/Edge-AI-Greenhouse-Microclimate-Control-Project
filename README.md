@@ -215,3 +215,7 @@ Next steps:
 - Weather profiles from real weather in Kyrgyzstan (OpenMeteo history: Bishkek, Osh, Naryn).
 - Day/night electricity prices, sensor noise and actuator delays, humidity/VPD in the control goal.
 - Measure the controller on a Raspberry Pi 4.
+
+
+
+Built with Claude Code.
